@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.4](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.1.3...foundryvtt-mediasoup-webrtc-v1.1.4) (2026-11-29)
+
+
+### Miscellaneous
+
+* **deps:** update vitest monorepo to v5.1.2 ([#191](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/191)) ([a03adc9](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/a03adc9937f6e0b4a483e01fa85957ae1d8c8be9))
+
 ## [1.1.3](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.1.2...foundryvtt-mediasoup-webrtc-v1.1.3) (2026-11-28)
 
 
