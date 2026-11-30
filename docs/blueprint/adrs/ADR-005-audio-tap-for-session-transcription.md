@@ -1,0 +1,92 @@
+---
+id: ADR-005
+title: Audio tap for session transcription
+status: accepted
+created: 2026-11-30
+extends: ADR-001
+---
+
+# ADR-005: Audio tap for session transcription
+
+## Context
+
+[ADR-001](ADR-001-mediasoup-sfu-architecture.md) chose an SFU partly so the
+server could hand players' audio to "an external D&D helper application" for
+transcription and summaries. It sketched this as piping RTP into FFmpeg inside
+the server process. Nothing was built.
+
+The helper now has a concrete shape: Session Scribe, a separate service that
+transcribes each player's microphone, keeps rolling summaries, and serves a
+phone page (repo `foundryvtt-session-scribe`). It needs, per speaker, the Opus
+packets plus who is speaking.
+
+Constraints:
+
+- A slow or crashed consumer must never affect the call. mediasoup delivers
+  RTP callbacks on its own thread, which must not block.
+- Players must opt in. A player who has not agreed is never forwarded.
+- The SFU should not gain decoders, speech models or HTTP endpoints.
+
+## Decision
+
+Add an opt-in **audio tap** to the server (`server/src/tap.rs`).
+
+- **Off unless configured.** The tap exists only when `MEDIASOUP_TAP_URL` is
+  set. `MEDIASOUP_TAP_TOKEN`, if set, is sent as `Authorization: Bearer`.
+- **Per-player consent.** The client sends `transcribe: true` in its
+  `authenticate` payload, and optionally `userName`. Only audio producers of
+  peers that sent `transcribe: true` are tapped.
+- **In-process capture with `DirectTransport`.** Each room lazily creates one
+  `DirectTransport` on its router. For each consenting audio producer the room
+  opens a consumer on it; the consumer's `on_rtp` callback receives every RTP
+  packet. No extra ports, no FFmpeg, no SDP files. This replaces ADR-001's
+  FFmpeg sketch.
+- **Never block.** Callbacks push events into a bounded queue with
+  `try_send`. When the queue is full, RTP is dropped (and counted); speech
+  recognition tolerates gaps better than the SFU tolerates stalls.
+- **One outbound WebSocket.** A forwarder task connects to the scribe,
+  reconnects with backoff, and on each (re)connect replays `streamStart` for
+  every live stream so the scribe can resume. RTP produced while disconnected
+  is dropped.
+
+### Wire format (tap protocol v1)
+
+Text frames are JSON control events:
+
+```json
+{"type":"streamStart","version":1,"streamId":7,"roomId":"waterdeep","userId":"abc123","userName":"Lauri","producerId":"…","mimeType":"audio/opus","clockRate":48000,"channels":2,"payloadType":100}
+{"type":"streamStop","version":1,"streamId":7}
+```
+
+Binary frames carry one RTP packet each: a 4-byte big-endian `streamId`
+followed by the RTP packet exactly as the consumer emitted it (header, header
+extensions, Opus payload). `payloadType` in `streamStart` is the consumer's
+negotiated payload type, which identifies Opus in the packets.
+
+`streamId` is a server-local counter and is only meaningful within one tap
+connection's lifetime of `streamStart`/`streamStop` pairs.
+
+## Consequences
+
+### Positive
+
+- Speaker attribution is exact: one stream per player, labelled with the
+  Foundry user id and name. The scribe needs no diarization.
+- The SFU stays small: no codecs or models, one optional outbound socket.
+- The scribe can run on another machine (for example a GPU box). Opus is about
+  32 kbit/s per speaker, and only while speaking.
+
+### Negative
+
+- `userId` is client-supplied and protected only by the shared
+  `MEDIASOUP_AUTH_TOKEN`; a token holder could claim another user's id and
+  consent flag. Per-user tokens (already a tracked follow-up) fix this.
+- Packets lost while the scribe is disconnected are gone; the tap does not
+  buffer.
+
+### Out of scope here
+
+- The client-side opt-in setting, the GM world switch and the in-game
+  "transcribing" indicator (a separate client change).
+- Everything in the scribe: decoding, VAD, speech-to-text, summaries, the
+  phone page and nudges.

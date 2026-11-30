@@ -9,3 +9,4 @@
 | ADR-002 | ADR  | Rollup and ES Modules Build System | superseded | 2026-03-05 |
 | ADR-003 | ADR  | Vite + TypeScript Build System     | accepted   | 2026-07-01 |
 | ADR-004 | ADR  | Integrate as a Foundry AVClient    | accepted   | 2026-09-30 |
+| ADR-005 | ADR  | Audio tap for session transcription | accepted  | 2026-11-30 |
