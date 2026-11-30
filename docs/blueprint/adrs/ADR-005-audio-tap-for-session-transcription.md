@@ -111,7 +111,8 @@ the friend playing the phone user's character).
 - A valid frame is queued (bounded, 64 commands; dropped when full) for the
   server, which sends the signaling notification
   `{"type":"nudge","from","text","nudgeId"}` to every peer whose `userId` is
-  `toUserId` in room `roomId` (each tab of that user).
+  `toUserId` in room `roomId` (a user holds one connection per room; a newer
+  tab replaces the older one).
 - An invalid frame, an unknown room or a user who is not in the room is
   logged and dropped. Nothing is sent back to the receiver; the nudge text is
   not logged.

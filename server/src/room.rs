@@ -981,6 +981,8 @@ mod tests {
     #[tokio::test]
     async fn send_to_user_reaches_only_that_users_peers() {
         let (_manager, _worker, room) = test_room().await;
+        // A user holds one peer per room: a second tab evicts the first
+        // (`join_peer`), so only the newest tab receives the nudge.
         let (tab1, mut rx_tab1) = new_session_peer("user-a", "tab-1");
         let (tab2, mut rx_tab2) = new_session_peer("user-a", "tab-2");
         let (other, mut rx_other) = new_peer("user-b");
@@ -989,11 +991,16 @@ mod tests {
         room.add_peer(other);
 
         let note = OutgoingMessage::notification("nudge", serde_json::json!({ "text": "hi" }));
-        assert_eq!(room.send_to_user("user-a", note.clone()), 2);
-        for rx in [&mut rx_tab1, &mut rx_tab2] {
-            let got = rx.try_recv().expect("user-a peer got the nudge");
-            assert_eq!(got.msg_type.as_deref(), Some("nudge"));
-        }
+        assert_eq!(room.send_to_user("user-a", note.clone()), 1);
+        let got = rx_tab2
+            .try_recv()
+            .expect("user-a's current tab got the nudge");
+        assert_eq!(got.msg_type.as_deref(), Some("nudge"));
+        assert!(
+            !std::iter::from_fn(|| rx_tab1.try_recv().ok())
+                .any(|m| m.msg_type.as_deref() == Some("nudge")),
+            "the evicted tab must not get the nudge"
+        );
         assert!(rx_other.try_recv().is_err());
 
         assert_eq!(room.send_to_user("nobody", note), 0);
