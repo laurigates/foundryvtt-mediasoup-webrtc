@@ -503,3 +503,27 @@ describe('validateServerUrl', () => {
     expect(sfu.sockets).toHaveLength(0);
   });
 });
+
+describe('nudge notifications (scribe -> SFU -> player)', () => {
+  it('a nudge from the SFU is emitted as a nudge event', async () => {
+    const { core } = createCore({ sfu });
+    const nudges: unknown[] = [];
+    core.on('nudge', (n) => nudges.push(n));
+    await core.connect();
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', text: 'Go along with it', nudgeId: 7 });
+    expect(nudges).toEqual([{ from: 'Lauri', text: 'Go along with it', nudgeId: 7 }]);
+    core.disconnect();
+  });
+
+  it('drops a malformed nudge instead of emitting it', async () => {
+    const { core } = createCore({ sfu });
+    const nudges: unknown[] = [];
+    core.on('nudge', (n) => nudges.push(n));
+    await core.connect();
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', nudgeId: 1 });
+    sfu.lastSocket.receive({ type: 'nudge', from: 42, text: 'x', nudgeId: 2 });
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', text: 'x', nudgeId: '3' });
+    expect(nudges).toEqual([]);
+    core.disconnect();
+  });
+});

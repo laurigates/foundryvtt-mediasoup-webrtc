@@ -122,6 +122,7 @@ describe('signaling message-type contract', () => {
       PRODUCER_CLOSED: 'producerClosed',
       PRODUCER_PAUSED: 'producerPaused',
       PRODUCER_RESUMED: 'producerResumed',
+      NUDGE: 'nudge',
     });
   });
 

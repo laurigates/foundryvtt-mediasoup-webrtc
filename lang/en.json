@@ -54,6 +54,9 @@
       "Reconnected": "Reconnected to the MediaSoup server.",
       "ReconnectFailed": "Could not reconnect to the MediaSoup server. {reason}",
       "Replaced": "Audio/video moved to your newer session for this user."
+    },
+    "Nudge": {
+      "Notification": "{from}: {text}"
     }
   }
 }

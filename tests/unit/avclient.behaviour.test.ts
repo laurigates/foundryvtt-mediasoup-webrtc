@@ -115,6 +115,60 @@ describe('transcription consent (ADR-005)', () => {
   });
 });
 
+describe('nudges from Session Scribe', () => {
+  const chatCreate = () => env.foundry.documents.ChatMessage.create as Mock;
+
+  beforeEach(() => chatCreate().mockClear());
+
+  it('shows the nudge as a notification and whispers it to the local user only', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    sfu.lastSocket.receive({
+      type: 'nudge',
+      from: 'Lauri',
+      text: 'Wait, ask me first',
+      nudgeId: 3,
+    });
+    await until(() => chatCreate().mock.calls.length === 1);
+
+    expect(env.notifications.info).toHaveBeenCalledWith('MEDIASOUPVTT.Nudge.Notification', {
+      localize: true,
+      format: { from: 'Lauri', text: 'Wait, ask me first' },
+      escape: true,
+    });
+    expect(chatCreate()).toHaveBeenCalledWith({
+      content: '<p>Wait, ask me first</p>',
+      whisper: [LOCAL_USER_ID],
+      speaker: { alias: 'Lauri' },
+    });
+  });
+
+  it('escapes the nudge text in the chat message (it comes from a phone)', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    sfu.lastSocket.receive({
+      type: 'nudge',
+      from: 'Lauri',
+      text: '<img src=x onerror=alert(1)> & "go"',
+      nudgeId: 4,
+    });
+    await until(() => chatCreate().mock.calls.length === 1);
+
+    const [data] = chatCreate().mock.calls[0] as [{ content: string }];
+    expect(data.content).toBe('<p>&lt;img src=x onerror=alert(1)&gt; &amp; &quot;go&quot;</p>');
+    expect(data.content).not.toContain('<img');
+  });
+
+  it('a failed chat message is logged, not thrown', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    chatCreate().mockRejectedValueOnce(new Error('no permission'));
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', text: 'Play it safe', nudgeId: 5 });
+    await flush();
+    expect(env.notifications.info).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('capture and send', () => {
   it('captures the AVSettings devices and sends both tracks (push-to-talk starts the mic paused)', async () => {
     const { master, client } = av({

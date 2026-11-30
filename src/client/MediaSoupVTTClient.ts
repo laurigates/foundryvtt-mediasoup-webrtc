@@ -112,6 +112,26 @@ export interface IceRestartStarted {
   attempt: number;
 }
 
+/** A nudge relayed by the SFU from Session Scribe (ADR-005 inbound frames). */
+export interface NudgeReceived {
+  /** Who sent it (a display name typed on the phone page side). */
+  from: string;
+  /** The message. Untrusted text: escape it before putting it into HTML. */
+  text: string;
+  nudgeId: number;
+}
+
+/**
+ * The nudge carried by a `nudge` notification, or `null` when a field is
+ * missing or has the wrong type.
+ */
+export function parseNudge(message: Record<string, unknown>): NudgeReceived | null {
+  const { from, text, nudgeId } = message;
+  if (typeof from !== 'string' || typeof text !== 'string') return null;
+  if (typeof nudgeId !== 'number' || !Number.isFinite(nudgeId)) return null;
+  return { from, text, nudgeId };
+}
+
 /** Events emitted by {@link MediaSoupVTTClient}. */
 export interface MediaSoupVTTClientEvents {
   consumerAdded: RemoteTrackInfo;
@@ -123,6 +143,7 @@ export interface MediaSoupVTTClientEvents {
   localTrackEnded: LocalTrackEnded;
   reconnecting: ReconnectScheduled;
   iceRestart: IceRestartStarted;
+  nudge: NudgeReceived;
 }
 
 /** The subset of the WebSocket constructor the core uses. */
@@ -921,6 +942,12 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       case SIG_MSG_TYPES.PRODUCER_RESUMED:
         this.handleRemoteProducerPaused(message.producerId, false);
         break;
+      case SIG_MSG_TYPES.NUDGE: {
+        const nudge = parseNudge(message);
+        if (nudge) this.emit('nudge', nudge);
+        else log('Dropped a malformed nudge notification', 'warn');
+        break;
+      }
       default:
         // Includes `{requestId?, error}` replies to frames the server could
         // not parse, when no request is waiting for them.
