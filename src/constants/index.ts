@@ -6,10 +6,12 @@ export const MODULE_ID = 'mediasoup-vtt';
 export const MODULE_TITLE = 'MediaSoupVTT';
 export const LOG_PREFIX = `${MODULE_TITLE} |`;
 
-// Settings keys (the module registers only these three)
+// Settings keys (the module registers only these four)
 export const SETTING_MEDIASOUP_URL = 'mediaSoupServerUrl';
 export const SETTING_MEDIASOUP_AUTH_TOKEN = 'mediaSoupAuthToken';
 export const SETTING_DEBUG_LOGGING = 'debugLogging';
+/** Client setting: this player agrees to session transcription (ADR-005). */
+export const SETTING_TRANSCRIPTION_CONSENT = 'transcriptionConsent';
 
 // Media track kinds
 export const MEDIA_KIND_AUDIO = 'audio';
@@ -46,7 +48,8 @@ export const CLOSE_CODE_REPLACED = 4001;
 
 // Signaling message types. The values are the on-the-wire `type` field; each
 // request type has a match arm in `server/src/server.rs`, and each
-// notification type is sent by `server/src/room.rs`.
+// notification type is sent by `server/src/room.rs` (`nudge` by
+// `Room::send_to_user`, relaying a Session Scribe frame from the audio tap).
 export const SIG_MSG_TYPES = {
   // Requests (client -> server, answered with `{requestId, data | error}`)
   AUTHENTICATE: 'authenticate',
@@ -67,4 +70,6 @@ export const SIG_MSG_TYPES = {
   PRODUCER_CLOSED: 'producerClosed',
   PRODUCER_PAUSED: 'producerPaused',
   PRODUCER_RESUMED: 'producerResumed',
+  /** A short message from Session Scribe for this user (ADR-005 inbound frames). */
+  NUDGE: 'nudge',
 } as const;

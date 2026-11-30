@@ -12,6 +12,7 @@ import {
   SETTING_DEBUG_LOGGING,
   SETTING_MEDIASOUP_AUTH_TOKEN,
   SETTING_MEDIASOUP_URL,
+  SETTING_TRANSCRIPTION_CONSENT,
 } from '../constants/index.js';
 import { log } from '../utils/logger.js';
 import { MediaSoupConfigDialog } from './configDialog.js';
@@ -128,6 +129,19 @@ export function registerSettings(): void {
     default: '',
     onChange: (value: string) => {
       log(`MediaSoup auth token changed (length: ${value ? value.length : 0})`);
+      scheduleReconnect();
+    },
+  });
+
+  game.settings.register(MODULE_ID, SETTING_TRANSCRIPTION_CONSENT, {
+    name: 'MEDIASOUPVTT.Settings.TranscriptionConsent.Name',
+    hint: 'MEDIASOUPVTT.Settings.TranscriptionConsent.Hint',
+    scope: 'client',
+    config: true,
+    type: Boolean,
+    default: false,
+    onChange: (value: boolean) => {
+      log(`Transcription consent ${value ? 'given' : 'withdrawn'}`);
       scheduleReconnect();
     },
   });

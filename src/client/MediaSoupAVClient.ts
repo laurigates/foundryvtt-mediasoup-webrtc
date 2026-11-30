@@ -19,11 +19,13 @@ import {
   type MediaTag,
   SETTING_MEDIASOUP_AUTH_TOKEN,
   SETTING_MEDIASOUP_URL,
+  SETTING_TRANSCRIPTION_CONSENT,
 } from '../constants/index.js';
 import { log } from '../utils/logger.js';
 import {
   type LocalTrackEnded,
   MediaSoupVTTClient,
+  type NudgeReceived,
   type RemoteTrackInfo,
   type StateChange,
   validateServerUrl,
@@ -175,6 +177,7 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       this.transport.on('consumerRemoved', (info) => this.#onRemoteTrackChanged(info)),
       this.transport.on('stateChanged', (change) => this.#onTransportStateChanged(change)),
       this.transport.on('localTrackEnded', (ended) => this.#onLocalTrackEnded(ended)),
+      this.transport.on('nudge', (nudge) => this.#onNudge(nudge)),
     );
     if (typeof Hooks !== 'undefined' && typeof Hooks.on === 'function') {
       const hookId = Hooks.on('userConnected', (user: { id?: string }, connected: boolean) =>
@@ -264,6 +267,8 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       userId: this.#userId,
       roomId: game.world?.id,
       iceServers: relayIceServers(this.settings.get('world', 'turn')),
+      userName: game.user?.name,
+      transcribe: game.settings.get(MODULE_ID, SETTING_TRANSCRIPTION_CONSENT) === true,
     };
     const transport = this.transport;
     const paramsChanged =
@@ -271,6 +276,8 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       transport.authToken !== params.authToken ||
       transport.userId !== params.userId ||
       transport.roomId !== params.roomId ||
+      transport.userName !== params.userName ||
+      transport.transcribe !== params.transcribe ||
       JSON.stringify(transport.iceServers) !== JSON.stringify(params.iceServers);
     if (paramsChanged && (transport.isConnected || transport.isConnecting)) {
       // Do not rely on AVMaster disconnecting first: a live connection to the
@@ -1000,6 +1007,34 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
     this.remoteStreams.clear();
     this.#remoteLevelsStreams.clear();
     this.render();
+  }
+
+  /**
+   * A nudge from Session Scribe: show it, and keep it in the chat log as a
+   * whisper to this user. The text comes from a phone, so it reaches the
+   * notification only through `format` with `escape`, and the chat message
+   * only through `escapeHTML`.
+   */
+  #onNudge({ from, text }: NudgeReceived): void {
+    if (typeof ui !== 'undefined' && ui.notifications) {
+      ui.notifications.info('MEDIASOUPVTT.Nudge.Notification', {
+        localize: true,
+        format: { from, text },
+        escape: true,
+      });
+    }
+    const userId = this.#userId;
+    const ChatMessage = foundry.documents?.ChatMessage;
+    if (!userId || typeof ChatMessage?.create !== 'function') return;
+    Promise.resolve(
+      ChatMessage.create({
+        content: `<p>${foundry.utils.escapeHTML(text)}</p>`,
+        whisper: [userId],
+        speaker: { alias: from },
+      }),
+    ).catch((error: unknown) => {
+      log(`Could not whisper the nudge from ${from}: ${errorMessage(error)}`, 'warn');
+    });
   }
 
   #onLocalTrackEnded({ tag }: LocalTrackEnded): void {

@@ -2,9 +2,13 @@ use crate::config::{Config, TlsConfig};
 use crate::error::{MediaSoupError, Result};
 use crate::limits::ConnectionLimiter;
 use crate::room::{
-    CloseRequest, PEER_QUEUE_CAPACITY, Peer, Room, TransportListenOptions, media_kind_str,
+    CloseRequest, PEER_QUEUE_CAPACITY, Peer, PeerProfile, Room, TransportListenOptions,
+    media_kind_str,
 };
 use crate::signaling::*;
+use crate::tap::{
+    AudioTap, InboundTapCommand, TAP_INBOUND_QUEUE_CAPACITY, TAP_RTP_QUEUE_CAPACITY, run_forwarder,
+};
 use dashmap::DashMap;
 use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
@@ -69,6 +73,9 @@ const MAX_ROOM_ID_LEN: usize = 256;
 /// Longest accepted `sessionId`.
 const MAX_SESSION_ID_LEN: usize = 128;
 
+/// Longest accepted `userName`.
+const MAX_USER_NAME_LEN: usize = 128;
+
 /// Identity established by the `authenticate` handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AuthInfo {
@@ -76,6 +83,10 @@ struct AuthInfo {
     room_id: String,
     /// The client's per-page session id, if it sent one.
     session_id: Option<String>,
+    /// Display name, if the client sent one.
+    user_name: Option<String>,
+    /// The player consented to transcription (ADR-005).
+    transcribe: bool,
     /// The client is re-joining after a connection loss (its backoff loop),
     /// not starting a new session.
     reconnect: bool,
@@ -114,6 +125,23 @@ fn session_id_from_auth(message: &IncomingMessage) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Extract the optional `userName` from an `authenticate` frame. Anything but
+/// a non-empty string of bounded length counts as absent.
+fn user_name_from_auth(message: &IncomingMessage) -> Option<String> {
+    match message.payload.get("userName") {
+        Some(Value::String(name)) if !name.trim().is_empty() && name.len() <= MAX_USER_NAME_LEN => {
+            Some(name.trim().to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Whether an `authenticate` frame opts in to transcription. Only a literal
+/// `true` counts as consent.
+fn transcribe_from_auth(message: &IncomingMessage) -> bool {
+    matches!(message.payload.get("transcribe"), Some(Value::Bool(true)))
 }
 
 /// A stream usable as the transport under a WebSocket connection (plain TCP or
@@ -186,6 +214,47 @@ fn load_tls_acceptor(tls: &TlsConfig) -> Result<TlsAcceptor> {
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
+/// Carry out one command the tap receiver sent back. A nudge goes, as a
+/// `nudge` notification, to every peer of its recipient in its room. Returns
+/// how many peers it reached; an unknown room or user is logged at debug and
+/// dropped.
+fn deliver_inbound(rooms: &DashMap<String, Arc<Room>>, command: InboundTapCommand) -> usize {
+    match command {
+        InboundTapCommand::Nudge(nudge) => {
+            let Some(room) = rooms.get(&nudge.room_id).map(|entry| entry.clone()) else {
+                debug!(
+                    "Nudge {} for unknown room {}; dropped",
+                    nudge.nudge_id, nudge.room_id
+                );
+                return 0;
+            };
+            let sent = room.send_to_user(&nudge.to_user_id, nudge.notification());
+            if sent == 0 {
+                debug!(
+                    "Nudge {} for user {} not in room {}; dropped",
+                    nudge.nudge_id, nudge.to_user_id, nudge.room_id
+                );
+            } else {
+                info!(
+                    "Relayed nudge {} to user {} in room {} ({} peer(s))",
+                    nudge.nudge_id, nudge.to_user_id, nudge.room_id, sent
+                );
+            }
+            sent
+        }
+    }
+}
+
+/// Deliver tap commands until the forwarder drops its sender.
+async fn run_inbound(
+    rooms: Arc<DashMap<String, Arc<Room>>>,
+    mut inbound: mpsc::Receiver<InboundTapCommand>,
+) {
+    while let Some(command) = inbound.recv().await {
+        deliver_inbound(&rooms, command);
+    }
+}
+
 /// Main MediaSoup server
 pub struct MediaSoupServer {
     config: Config,
@@ -195,6 +264,8 @@ pub struct MediaSoupServer {
     max_missed_pongs: u32,
     handshake_timeout: Duration,
     connection_limiter: Arc<ConnectionLimiter>,
+    /// Audio tap, when `MEDIASOUP_TAP_URL` is configured (ADR-005).
+    tap: Option<Arc<AudioTap>>,
 }
 
 impl MediaSoupServer {
@@ -202,15 +273,33 @@ impl MediaSoupServer {
     pub async fn new(config: Config) -> Result<Self> {
         let worker_manager = CustomWorkerManager::new(&config).await?;
         let connection_limiter = ConnectionLimiter::new(&config.limits);
+        let rooms: Arc<DashMap<String, Arc<Room>>> = Arc::new(DashMap::new());
+        let tap = match &config.tap {
+            Some(tap_config) => {
+                tap_config.validate()?;
+                let (tap, receivers) = AudioTap::new(TAP_RTP_QUEUE_CAPACITY);
+                // Commands the receiver sends back over the tap (nudges).
+                let (inbound_tx, inbound_rx) = mpsc::channel(TAP_INBOUND_QUEUE_CAPACITY);
+                info!(
+                    "Audio tap enabled: consenting peers' audio goes to {}",
+                    tap_config.url
+                );
+                tokio::spawn(run_forwarder(tap_config.clone(), receivers, inbound_tx));
+                tokio::spawn(run_inbound(rooms.clone(), inbound_rx));
+                Some(tap)
+            }
+            None => None,
+        };
 
         Ok(Self {
             config,
             worker_manager,
-            rooms: Arc::new(DashMap::new()),
+            rooms,
             ping_interval: DEFAULT_PING_INTERVAL,
             max_missed_pongs: DEFAULT_MAX_MISSED_PONGS,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             connection_limiter,
+            tap,
         })
     }
 
@@ -387,6 +476,8 @@ impl MediaSoupServer {
             user_id,
             room_id,
             session_id,
+            user_name,
+            transcribe,
             reconnect,
             request_id,
         } = auth;
@@ -397,7 +488,12 @@ impl MediaSoupServer {
             mpsc::channel::<OutgoingMessage>(PEER_QUEUE_CAPACITY);
 
         // Identity is the client-supplied FoundryVTT user id (see `authenticate`).
-        let peer = Arc::new(Peer::with_session(user_id, session_id, message_sender));
+        let profile = PeerProfile {
+            session_id,
+            user_name,
+            transcribe,
+        };
+        let peer = Arc::new(Peer::with_profile(user_id, profile, message_sender));
         let peer_id = peer.id.clone();
 
         // Join the room named by the client (one router per room, i.e. per
@@ -613,6 +709,8 @@ impl MediaSoupServer {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             let session_id = session_id_from_auth(&message);
+            let user_name = user_name_from_auth(&message);
+            let transcribe = transcribe_from_auth(&message);
             let reconnect = message
                 .payload
                 .get("reconnect")
@@ -626,6 +724,8 @@ impl MediaSoupServer {
                 user_id,
                 room_id,
                 session_id,
+                user_name,
+                transcribe,
                 reconnect,
                 request_id: message.request_id.clone(),
             });
@@ -1020,7 +1120,8 @@ impl MediaSoupServer {
 
         // Create the router without holding any lock.
         let worker = self.worker_manager.get_worker().await?;
-        let new_room = Arc::new(Room::new(room_id.to_string(), worker).await?);
+        let new_room =
+            Arc::new(Room::with_tap(room_id.to_string(), worker, self.tap.clone()).await?);
 
         // Insert only if still vacant; otherwise adopt the winner's room.
         use dashmap::mapref::entry::Entry;
@@ -1144,10 +1245,71 @@ impl CustomWorkerManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{constant_time_eq, load_tls_acceptor};
+    use super::{
+        MAX_USER_NAME_LEN, constant_time_eq, deliver_inbound, load_tls_acceptor,
+        transcribe_from_auth, user_name_from_auth,
+    };
     use crate::config::TlsConfig;
     use crate::error::MediaSoupError;
+    use crate::signaling::IncomingMessage;
     use std::path::PathBuf;
+
+    /// A nudge reaches the recipient's peers in the named room only; an
+    /// unknown room or user delivers nothing.
+    #[tokio::test]
+    async fn inbound_nudge_is_delivered_to_the_recipient_in_its_room() {
+        use crate::room::{PEER_QUEUE_CAPACITY, Peer, Room};
+        use crate::tap::{InboundTapCommand, Nudge};
+        use dashmap::DashMap;
+        use mediasoup::worker::WorkerSettings;
+        use mediasoup::worker_manager::WorkerManager;
+        use std::sync::Arc;
+        use tokio::sync::mpsc;
+
+        let manager = WorkerManager::new();
+        let worker = manager
+            .create_worker(WorkerSettings::default())
+            .await
+            .expect("failed to spawn mediasoup worker");
+        let room = Arc::new(
+            Room::new("world".to_string(), &worker)
+                .await
+                .expect("failed to create room"),
+        );
+        let (tx_a, mut rx_a) = mpsc::channel(PEER_QUEUE_CAPACITY);
+        let (tx_b, mut rx_b) = mpsc::channel(PEER_QUEUE_CAPACITY);
+        room.add_peer(Arc::new(Peer::new("user-a".to_string(), tx_a)));
+        room.add_peer(Arc::new(Peer::new("user-b".to_string(), tx_b)));
+        let rooms = DashMap::new();
+        rooms.insert("world".to_string(), room);
+
+        let nudge = |room_id: &str, to: &str| {
+            InboundTapCommand::Nudge(Nudge {
+                room_id: room_id.to_string(),
+                to_user_id: to.to_string(),
+                from: "Lauri".to_string(),
+                text: "Go along with it".to_string(),
+                nudge_id: 5,
+            })
+        };
+
+        assert_eq!(deliver_inbound(&rooms, nudge("world", "user-a")), 1);
+        let got = serde_json::to_value(rx_a.try_recv().expect("user-a got it")).unwrap();
+        assert_eq!(
+            got,
+            serde_json::json!({
+                "type": "nudge",
+                "from": "Lauri",
+                "text": "Go along with it",
+                "nudgeId": 5,
+            })
+        );
+        assert!(rx_b.try_recv().is_err());
+
+        assert_eq!(deliver_inbound(&rooms, nudge("other-world", "user-a")), 0);
+        assert_eq!(deliver_inbound(&rooms, nudge("world", "nobody")), 0);
+        assert!(rx_a.try_recv().is_err());
+    }
 
     /// A scratch directory under the system temp dir, removed on drop.
     struct ScratchDir(PathBuf);
@@ -1235,5 +1397,44 @@ mod tests {
         assert!(!constant_time_eq(b"s3cret-token", b"wrong-token!"));
         assert!(!constant_time_eq(b"short", b"longer-secret"));
         assert!(!constant_time_eq(b"token", b""));
+    }
+
+    fn auth_with(payload: serde_json::Value) -> IncomingMessage {
+        // Request fields sit at the top level of a frame (`payload` is flattened).
+        let mut frame = serde_json::json!({ "type": "authenticate", "requestId": "1" });
+        if let (Some(frame), Some(fields)) = (frame.as_object_mut(), payload.as_object()) {
+            frame.extend(fields.clone());
+        }
+        IncomingMessage::parse(&frame.to_string()).expect("valid frame")
+    }
+
+    /// Only a literal `true` opts a player in to transcription.
+    #[test]
+    fn transcribe_requires_literal_true() {
+        assert!(transcribe_from_auth(&auth_with(
+            serde_json::json!({ "transcribe": true })
+        )));
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({ "transcribe": false }),
+            serde_json::json!({ "transcribe": "true" }),
+            serde_json::json!({ "transcribe": 1 }),
+        ] {
+            assert!(!transcribe_from_auth(&auth_with(value.clone())), "{value}");
+        }
+    }
+
+    /// `userName` is trimmed; blank, oversized or non-string names are absent.
+    #[test]
+    fn user_name_is_bounded_and_trimmed() {
+        let name = |payload| user_name_from_auth(&auth_with(payload));
+        assert_eq!(
+            name(serde_json::json!({ "userName": "  Lauri " })).as_deref(),
+            Some("Lauri")
+        );
+        assert_eq!(name(serde_json::json!({ "userName": "   " })), None);
+        assert_eq!(name(serde_json::json!({ "userName": 7 })), None);
+        let long = "x".repeat(MAX_USER_NAME_LEN + 1);
+        assert_eq!(name(serde_json::json!({ "userName": long })), None);
     }
 }

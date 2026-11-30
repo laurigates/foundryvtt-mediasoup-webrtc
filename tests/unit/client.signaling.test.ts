@@ -52,6 +52,31 @@ describe('signaling payloads', () => {
     core.disconnect();
   });
 
+  it('does not opt in to transcription unless told to', async () => {
+    const { core } = createCore({ sfu });
+    await core.connect();
+    const first = sfu.lastSocket.sent[0];
+    expect(first?.transcribe).toBe(false);
+    expect(first).not.toHaveProperty('userName');
+    core.disconnect();
+  });
+
+  it('sends transcription consent and the display name in authenticate', async () => {
+    const { core } = createCore({ sfu, transcribe: true, userName: 'Lauri' });
+    await core.connect();
+    expect(sfu.lastSocket.sent[0]).toMatchObject({
+      type: 'authenticate',
+      transcribe: true,
+      userName: 'Lauri',
+    });
+    core.disconnect();
+
+    core.configure({ transcribe: false });
+    await core.connect();
+    expect(sfu.lastSocket.sent[0]).toMatchObject({ transcribe: false, userName: 'Lauri' });
+    core.disconnect();
+  });
+
   it('gives a configured TURN relay to both transports, and none by default', async () => {
     const relay = { urls: 'turns:turn.example:443', username: 'u', credential: 'p' };
     const withRelay = createCore({ sfu, iceServers: [relay] });
@@ -476,5 +501,29 @@ describe('validateServerUrl', () => {
     await expect(empty.connect()).rejects.toThrow('MediaSoup server URL is not configured.');
     expect(bad.isConnected || empty.isConnected).toBe(false);
     expect(sfu.sockets).toHaveLength(0);
+  });
+});
+
+describe('nudge notifications (scribe -> SFU -> player)', () => {
+  it('a nudge from the SFU is emitted as a nudge event', async () => {
+    const { core } = createCore({ sfu });
+    const nudges: unknown[] = [];
+    core.on('nudge', (n) => nudges.push(n));
+    await core.connect();
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', text: 'Go along with it', nudgeId: 7 });
+    expect(nudges).toEqual([{ from: 'Lauri', text: 'Go along with it', nudgeId: 7 }]);
+    core.disconnect();
+  });
+
+  it('drops a malformed nudge instead of emitting it', async () => {
+    const { core } = createCore({ sfu });
+    const nudges: unknown[] = [];
+    core.on('nudge', (n) => nudges.push(n));
+    await core.connect();
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', nudgeId: 1 });
+    sfu.lastSocket.receive({ type: 'nudge', from: 42, text: 'x', nudgeId: 2 });
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', text: 'x', nudgeId: '3' });
+    expect(nudges).toEqual([]);
+    core.disconnect();
   });
 });

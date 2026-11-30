@@ -12,6 +12,10 @@
       "AuthToken": {
         "Name": "MediaSoup Server Auth Token",
         "Hint": "Shared secret required by the MediaSoup server (its MEDIASOUP_AUTH_TOKEN). Leave blank if the server runs without authentication. Stored as a world setting, so every player in the world can read it."
+      },
+      "TranscriptionConsent": {
+        "Name": "Allow session transcription",
+        "Hint": "Lets the table's transcription service (Session Scribe) transcribe your microphone while you are in the call. Off by default. Only players who turn this on are transcribed, and only text is kept, never audio. Changing it reconnects your audio and video."
       }
     },
     "Menu": {
@@ -50,6 +54,9 @@
       "Reconnected": "Reconnected to the MediaSoup server.",
       "ReconnectFailed": "Could not reconnect to the MediaSoup server. {reason}",
       "Replaced": "Audio/video moved to your newer session for this user."
+    },
+    "Nudge": {
+      "Notification": "{from}: {text}"
     }
   }
 }

@@ -1,4 +1,5 @@
 use crate::error::MediaSoupError;
+pub use crate::tap::TapConfig;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
@@ -34,6 +35,11 @@ pub struct Config {
     /// Connection caps enforced before the WebSocket handshake (#118).
     #[serde(default)]
     pub limits: LimitsConfig,
+
+    /// Audio tap for session transcription (ADR-005). `None` unless
+    /// `MEDIASOUP_TAP_URL` is set.
+    #[serde(default)]
+    pub tap: Option<TapConfig>,
 }
 
 /// Default for `MEDIASOUP_MAX_CONNECTIONS`.
@@ -221,6 +227,11 @@ impl Config {
                     DEFAULT_MAX_CONNECTIONS_PER_IP,
                 ),
             },
+
+            tap: non_empty_env("MEDIASOUP_TAP_URL").map(|url| TapConfig {
+                url,
+                token: non_empty_env("MEDIASOUP_TAP_TOKEN"),
+            }),
         };
 
         Ok(config)
@@ -399,6 +410,7 @@ mod tests {
             auth_token: None,
             tls: None,
             limits: LimitsConfig::default(),
+            tap: None,
         }
     }
 

@@ -10,6 +10,8 @@ description = "MediaSoup server for FoundryVTT WebRTC plugin"
 # MediaSoup core. The bundled C++ worker (mediasoup-sys) needs a C++20
 # compiler, Python >= 3.10, meson and ninja at build time.
 mediasoup = "=0.29.0"
+# Type of the handler handles mediasoup returns (kept alive by the audio tap).
+event-listener-primitives = "=2.0.3"
 
 # WebSocket server
 tokio-tungstenite = "=0.30.0"

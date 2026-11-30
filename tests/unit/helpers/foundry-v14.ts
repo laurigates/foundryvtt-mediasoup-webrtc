@@ -21,6 +21,9 @@
  *   `canUser*` permission checks, `broadcast()`, and a voice-detection stand-in
  *   whose level handler is a plain threshold. The members specs assert on are
  *   `vi.fn` spies.
+ * - `foundry.documents.ChatMessage.create`: a `vi.fn` that resolves the
+ *   creation data; `foundry.utils.escapeHTML` escapes the five characters
+ *   the API page lists.
  * - `game.audio` (level reports recorded), `ui.webrtc` (render hands each
  *   test-provided `<video>` to `setUserVideo`, speaking state recorded), and
  *   `foundry.applications.api.{ApplicationV2, HandlebarsApplicationMixin}`.
@@ -81,6 +84,21 @@ export function mergeObject(base: AnyRecord, extra: AnyRecord): AnyRecord {
       isRecord(value) && isRecord(merged[key]) ? mergeObject(merged[key], value) : value;
   }
   return merged;
+}
+
+/**
+ * `foundry.utils.escapeHTML`: per the v13/v14 API page it escapes exactly
+ * `&`, `<`, `>`, `"` and `'`.
+ */
+export function escapeHTML(value: unknown): string {
+  const entities: Record<string, string> = {
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#x27;',
+  };
+  return String(value).replace(/[&<>"']/g, (c) => entities[c] as string);
 }
 
 // ==== Hooks ====
@@ -892,7 +910,9 @@ export function installFoundryV14(options: InstallOptions = {}): FoundryV14Env {
   const foundry: AnyRecord = {
     av: { AVClient, AVMaster, AVSettings, clients: { SimplePeerAVClient } },
     applications: { api: { ApplicationV2, HandlebarsApplicationMixin } },
-    utils: { getProperty, setProperty, mergeObject },
+    utils: { getProperty, setProperty, mergeObject, escapeHTML },
+    // ChatMessage.create(data) records the creation data and resolves it.
+    documents: { ChatMessage: { create: vi.fn(async (data: AnyRecord) => data) } },
   };
 
   const g = globalThis as any;
@@ -940,12 +960,14 @@ export function seedModuleSettings(values: {
   serverUrl?: string;
   authToken?: string;
   debugLogging?: boolean;
+  transcriptionConsent?: boolean;
 }): void {
   const settings = globals().game.settings as ClientSettingsFake;
   const entries: Array<[string, unknown, string]> = [
     ['mediaSoupServerUrl', values.serverUrl ?? '', 'world'],
     ['mediaSoupAuthToken', values.authToken ?? '', 'world'],
     ['debugLogging', values.debugLogging ?? false, 'client'],
+    ['transcriptionConsent', values.transcriptionConsent ?? false, 'client'],
   ];
   for (const [key, value, scope] of entries) {
     if (!settings.settings.has(`mediasoup-vtt.${key}`)) {
