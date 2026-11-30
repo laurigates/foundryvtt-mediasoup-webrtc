@@ -480,6 +480,19 @@ impl Room {
         }
     }
 
+    /// Send a message to every peer of `user_id` (each tab or session that
+    /// user has open). Returns how many peers it was queued for.
+    pub fn send_to_user(&self, user_id: &str, message: OutgoingMessage) -> usize {
+        let mut sent = 0;
+        for peer in self.peers.iter().filter(|p| p.user_id == user_id) {
+            match peer.send_message(message.clone()) {
+                Ok(()) => sent += 1,
+                Err(e) => warn!("Failed to send message to peer {}: {}", peer.id, e),
+            }
+        }
+        sent
+    }
+
     /// Every producer in the room except those owned by `peer_id` (the
     /// `getProducers` snapshot a late joiner consumes).
     pub fn list_producers_except(&self, peer_id: &str) -> Vec<ProducerInfo> {
@@ -962,6 +975,28 @@ mod tests {
         let (tx, rx) = mpsc::channel(PEER_QUEUE_CAPACITY);
         let peer = Peer::with_session(user_id.to_string(), Some(session_id.to_string()), tx);
         (Arc::new(peer), rx)
+    }
+
+    /// `send_to_user` reaches every peer (tab) of that user and nobody else.
+    #[tokio::test]
+    async fn send_to_user_reaches_only_that_users_peers() {
+        let (_manager, _worker, room) = test_room().await;
+        let (tab1, mut rx_tab1) = new_session_peer("user-a", "tab-1");
+        let (tab2, mut rx_tab2) = new_session_peer("user-a", "tab-2");
+        let (other, mut rx_other) = new_peer("user-b");
+        room.add_peer(tab1);
+        room.add_peer(tab2);
+        room.add_peer(other);
+
+        let note = OutgoingMessage::notification("nudge", serde_json::json!({ "text": "hi" }));
+        assert_eq!(room.send_to_user("user-a", note.clone()), 2);
+        for rx in [&mut rx_tab1, &mut rx_tab2] {
+            let got = rx.try_recv().expect("user-a peer got the nudge");
+            assert_eq!(got.msg_type.as_deref(), Some("nudge"));
+        }
+        assert!(rx_other.try_recv().is_err());
+
+        assert_eq!(room.send_to_user("nobody", note), 0);
     }
 
     /// A reconnect replaces only its own session's stale connection; it never

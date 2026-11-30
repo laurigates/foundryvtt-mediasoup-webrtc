@@ -89,4 +89,36 @@ connection's lifetime of `streamStart`/`streamStop` pairs.
 - The client-side opt-in setting, the GM world switch and the in-game
   "transcribing" indicator (a separate client change).
 - Everything in the scribe: decoding, VAD, speech-to-text, summaries, the
-  phone page and nudges.
+  phone page and how nudges are composed there. The SFU only relays them
+  (see "Tap protocol v1: inbound frames").
+
+## Tap protocol v1: inbound frames
+
+Added after acceptance; the decision above is unchanged. The receiver may send
+text frames back on the tap socket. Binary frames from the receiver are
+ignored. Version 1 defines one inbound frame, `nudge`: a short message from
+the scribe's phone page to one player (for example "Wait, ask me first" to
+the friend playing the phone user's character).
+
+```json
+{"type":"nudge","version":1,"roomId":"waterdeep","toUserId":"abc123","from":"Lauri","text":"Wait, ask me first","nudgeId":12}
+```
+
+- `version` must be `1`, `type` must be a known frame type.
+- `text` must not be blank and is at most 280 characters; `from` is at most
+  128 characters (characters, not bytes). `nudgeId` is a non-negative
+  integer chosen by the receiver.
+- A valid frame is queued (bounded, 64 commands; dropped when full) for the
+  server, which sends the signaling notification
+  `{"type":"nudge","from","text","nudgeId"}` to every peer whose `userId` is
+  `toUserId` in room `roomId` (each tab of that user).
+- An invalid frame, an unknown room or a user who is not in the room is
+  logged and dropped. Nothing is sent back to the receiver; the nudge text is
+  not logged.
+
+The module shows a delivered nudge as a notification and as a chat message
+whispered to the local user. The text is untrusted (it is typed on a phone),
+so the module escapes it before it reaches HTML.
+
+`toUserId`, like `userId` in `streamStart`, is the client-supplied Foundry
+user id, so the same caveat under Negative applies.

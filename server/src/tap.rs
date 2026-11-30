@@ -14,8 +14,16 @@
 //! - Text frame: JSON control event, `streamStart` or `streamStop`.
 //! - Binary frame: 4-byte big-endian stream id, then one RTP packet as the
 //!   consumer emitted it.
+//!
+//! Inbound (receiver to SFU), on the same socket:
+//!
+//! - Text frame `nudge`: a short message for one user in one room. Parsed by
+//!   [`parse_inbound_frame`] and handed to the server as an
+//!   [`InboundTapCommand`], which relays it as a `nudge` signaling
+//!   notification to that user's peers.
 
 use crate::error::{MediaSoupError, Result};
+use crate::signaling::OutgoingMessage;
 use dashmap::DashMap;
 use event_listener_primitives::HandlerId;
 use futures_util::{SinkExt, StreamExt};
@@ -40,6 +48,17 @@ pub const TAP_RTP_QUEUE_CAPACITY: usize = 4096;
 
 /// Longest wait between reconnect attempts to the tap endpoint.
 pub const TAP_MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Capacity of the queue of inbound commands from the receiver to the server.
+/// A nudge is typed on a phone, so this is far more than a session needs;
+/// when full, further commands are dropped.
+pub const TAP_INBOUND_QUEUE_CAPACITY: usize = 64;
+
+/// Longest nudge text, in characters.
+pub const NUDGE_MAX_TEXT_CHARS: usize = 280;
+
+/// Longest nudge sender name, in characters.
+pub const NUDGE_MAX_FROM_CHARS: usize = 128;
 
 /// Where the tap sends audio (`MEDIASOUP_TAP_URL`, `MEDIASOUP_TAP_TOKEN`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +137,136 @@ impl TapEvent {
             TapEvent::Rtp { stream_id, packet } => {
                 Message::binary(encode_rtp_frame(*stream_id, packet))
             }
+        }
+    }
+}
+
+/// A message from the receiver for one user (`nudge`, tap protocol v1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Nudge {
+    pub room_id: String,
+    pub to_user_id: String,
+    pub from: String,
+    pub text: String,
+    pub nudge_id: u64,
+}
+
+impl Nudge {
+    /// The `nudge` signaling notification sent to the recipient's peers.
+    pub fn notification(&self) -> OutgoingMessage {
+        OutgoingMessage::notification(
+            "nudge",
+            serde_json::json!({
+                "from": self.from,
+                "text": self.text,
+                "nudgeId": self.nudge_id,
+            }),
+        )
+    }
+}
+
+/// A command the receiver sent back over the tap socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundTapCommand {
+    Nudge(Nudge),
+}
+
+/// Why an inbound text frame was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundFrameError {
+    /// Not JSON, or a required field is missing or has the wrong type.
+    Malformed(String),
+    UnknownType(String),
+    UnsupportedVersion(u64),
+    /// The named field is longer than its limit.
+    TooLong(&'static str),
+    /// The named field is empty or only whitespace.
+    Empty(&'static str),
+}
+
+impl std::fmt::Display for InboundFrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed(reason) => write!(f, "malformed frame: {reason}"),
+            Self::UnknownType(kind) => write!(f, "unknown frame type '{kind}'"),
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported tap protocol version {version}")
+            }
+            Self::TooLong(field) => write!(f, "'{field}' is too long"),
+            Self::Empty(field) => write!(f, "'{field}' is empty"),
+        }
+    }
+}
+
+/// The envelope every inbound frame carries.
+#[derive(Deserialize)]
+struct InboundEnvelope {
+    #[serde(rename = "type")]
+    kind: String,
+    version: u64,
+}
+
+fn check_length(
+    field: &'static str,
+    value: &str,
+    max_chars: usize,
+) -> std::result::Result<(), InboundFrameError> {
+    if value.chars().count() > max_chars {
+        Err(InboundFrameError::TooLong(field))
+    } else {
+        Ok(())
+    }
+}
+
+/// Parse and validate one inbound text frame (tap protocol v1): version 1,
+/// a known `type`, `text` non-blank and at most [`NUDGE_MAX_TEXT_CHARS`]
+/// characters, `from` at most [`NUDGE_MAX_FROM_CHARS`].
+pub fn parse_inbound_frame(
+    text: &str,
+) -> std::result::Result<InboundTapCommand, InboundFrameError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| InboundFrameError::Malformed(e.to_string()))?;
+    let envelope = InboundEnvelope::deserialize(&value)
+        .map_err(|e| InboundFrameError::Malformed(e.to_string()))?;
+    if envelope.version != u64::from(TAP_PROTOCOL_VERSION) {
+        return Err(InboundFrameError::UnsupportedVersion(envelope.version));
+    }
+    match envelope.kind.as_str() {
+        "nudge" => {
+            let nudge = Nudge::deserialize(&value)
+                .map_err(|e| InboundFrameError::Malformed(e.to_string()))?;
+            if nudge.text.trim().is_empty() {
+                return Err(InboundFrameError::Empty("text"));
+            }
+            check_length("text", &nudge.text, NUDGE_MAX_TEXT_CHARS)?;
+            check_length("from", &nudge.from, NUDGE_MAX_FROM_CHARS)?;
+            Ok(InboundTapCommand::Nudge(nudge))
+        }
+        _ => Err(InboundFrameError::UnknownType(envelope.kind)),
+    }
+}
+
+/// Parse an inbound text frame and queue it for the server without
+/// blocking. Returns whether it was queued; a refused frame or a full queue
+/// is logged and dropped.
+pub fn queue_inbound_frame(text: &str, inbound: &mpsc::Sender<InboundTapCommand>) -> bool {
+    let command = match parse_inbound_frame(text) {
+        Ok(command) => command,
+        Err(e) => {
+            warn!("Audio tap: dropped an inbound frame: {e}");
+            return false;
+        }
+    };
+    match inbound.try_send(command) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            warn!("Audio tap: inbound queue full; command dropped");
+            false
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            debug!("Audio tap: server is gone; inbound command dropped");
+            false
         }
     }
 }
@@ -426,8 +575,13 @@ impl RoomTap {
 
 /// Stream tap events to `config.url` until both queues close, reconnecting
 /// with backoff. While disconnected, control events keep [`ActiveStreams`]
-/// current and RTP is discarded.
-pub async fn run_forwarder(config: TapConfig, mut receivers: TapReceivers) {
+/// current and RTP is discarded. Inbound text frames from the receiver go to
+/// `inbound` (see [`queue_inbound_frame`]).
+pub async fn run_forwarder(
+    config: TapConfig,
+    mut receivers: TapReceivers,
+    inbound: mpsc::Sender<InboundTapCommand>,
+) {
     let mut active = ActiveStreams::default();
     let mut attempt: u32 = 0;
     loop {
@@ -435,7 +589,7 @@ pub async fn run_forwarder(config: TapConfig, mut receivers: TapReceivers) {
             Ok(socket) => {
                 info!("Audio tap connected to {}", config.url);
                 attempt = 0;
-                match pump(socket, &mut receivers, &mut active).await {
+                match pump(socket, &mut receivers, &mut active, &inbound).await {
                     PumpEnd::QueuesClosed => return,
                     PumpEnd::Disconnected(reason) => {
                         warn!("Audio tap disconnected from {}: {}", config.url, reason);
@@ -477,6 +631,7 @@ async fn pump(
     socket: TapSocket,
     receivers: &mut TapReceivers,
     active: &mut ActiveStreams,
+    inbound: &mpsc::Sender<InboundTapCommand>,
 ) -> PumpEnd {
     let (mut sink, mut stream) = socket.split();
     for event in active.replay() {
@@ -500,6 +655,10 @@ async fn pump(
                     return PumpEnd::Disconnected("closed by peer".to_string());
                 }
                 Some(Err(e)) => return PumpEnd::Disconnected(e.to_string()),
+                Some(Ok(Message::Text(text))) => {
+                    queue_inbound_frame(text.as_str(), inbound);
+                    continue;
+                }
                 Some(Ok(_)) => continue,
             },
         };
@@ -644,6 +803,130 @@ mod tests {
             token: None,
         };
         assert!(http.validate().is_err());
+    }
+
+    fn nudge_frame(text: &str, from: &str) -> String {
+        serde_json::json!({
+            "type": "nudge",
+            "version": 1,
+            "roomId": "world",
+            "toUserId": "user-a",
+            "from": from,
+            "text": text,
+            "nudgeId": 42,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn inbound_nudge_parses() {
+        let parsed = parse_inbound_frame(&nudge_frame("Go along with it", "Lauri"));
+        assert_eq!(
+            parsed,
+            Ok(InboundTapCommand::Nudge(Nudge {
+                room_id: "world".to_string(),
+                to_user_id: "user-a".to_string(),
+                from: "Lauri".to_string(),
+                text: "Go along with it".to_string(),
+                nudge_id: 42,
+            }))
+        );
+    }
+
+    #[test]
+    fn inbound_nudge_limits_count_characters_not_bytes() {
+        // 280 two-byte characters fit; 281 do not.
+        let at_limit = "ä".repeat(NUDGE_MAX_TEXT_CHARS);
+        assert!(parse_inbound_frame(&nudge_frame(&at_limit, "Lauri")).is_ok());
+        let over = "ä".repeat(NUDGE_MAX_TEXT_CHARS + 1);
+        assert_eq!(
+            parse_inbound_frame(&nudge_frame(&over, "Lauri")),
+            Err(InboundFrameError::TooLong("text"))
+        );
+
+        let from_at_limit = "ö".repeat(NUDGE_MAX_FROM_CHARS);
+        assert!(parse_inbound_frame(&nudge_frame("hi", &from_at_limit)).is_ok());
+        let from_over = "ö".repeat(NUDGE_MAX_FROM_CHARS + 1);
+        assert_eq!(
+            parse_inbound_frame(&nudge_frame("hi", &from_over)),
+            Err(InboundFrameError::TooLong("from"))
+        );
+    }
+
+    #[test]
+    fn inbound_nudge_rejects_blank_text() {
+        assert_eq!(
+            parse_inbound_frame(&nudge_frame("   ", "Lauri")),
+            Err(InboundFrameError::Empty("text"))
+        );
+    }
+
+    #[test]
+    fn inbound_frame_rejects_other_versions_and_types() {
+        let mut v2: serde_json::Value = serde_json::from_str(&nudge_frame("hi", "Lauri")).unwrap();
+        v2["version"] = 2.into();
+        assert_eq!(
+            parse_inbound_frame(&v2.to_string()),
+            Err(InboundFrameError::UnsupportedVersion(2))
+        );
+
+        let other = serde_json::json!({ "type": "summary", "version": 1 }).to_string();
+        assert_eq!(
+            parse_inbound_frame(&other),
+            Err(InboundFrameError::UnknownType("summary".to_string()))
+        );
+    }
+
+    #[test]
+    fn inbound_frame_rejects_malformed_json() {
+        assert!(matches!(
+            parse_inbound_frame("not json"),
+            Err(InboundFrameError::Malformed(_))
+        ));
+        // A nudge missing its recipient.
+        let missing = serde_json::json!({
+            "type": "nudge", "version": 1, "roomId": "world",
+            "from": "Lauri", "text": "hi", "nudgeId": 1,
+        })
+        .to_string();
+        assert!(matches!(
+            parse_inbound_frame(&missing),
+            Err(InboundFrameError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn nudge_becomes_a_signaling_notification() {
+        let nudge = Nudge {
+            room_id: "world".to_string(),
+            to_user_id: "user-a".to_string(),
+            from: "Lauri".to_string(),
+            text: "Your call".to_string(),
+            nudge_id: 9,
+        };
+        let value = serde_json::to_value(nudge.notification()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "nudge",
+                "from": "Lauri",
+                "text": "Your call",
+                "nudgeId": 9,
+            })
+        );
+    }
+
+    #[test]
+    fn full_inbound_queue_drops_the_command() {
+        let (tx, mut rx) = mpsc::channel(1);
+        assert!(queue_inbound_frame(&nudge_frame("one", "Lauri"), &tx));
+        assert!(!queue_inbound_frame(&nudge_frame("two", "Lauri"), &tx));
+        assert!(!queue_inbound_frame("not json", &tx));
+        let Ok(InboundTapCommand::Nudge(first)) = rx.try_recv() else {
+            panic!("expected the first nudge");
+        };
+        assert_eq!(first.text, "one");
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
