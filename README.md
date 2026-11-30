@@ -106,6 +106,7 @@ cp -r dist/. /path/to/foundrydata/Data/modules/mediasoup-vtt/
 | MediaSoup Server WebSocket URL | `mediaSoupServerUrl` | world | `ws://` or `wss://`. Changing it reconnects every connected user. |
 | MediaSoup Server Auth Token | `mediaSoupAuthToken` | world | The server's `MEDIASOUP_AUTH_TOKEN`. Changing it reconnects every connected user. |
 | MediaSoupVTT Debug Logging | `debugLogging` | client | Verbose console logging. |
+| Allow session transcription | `transcriptionConsent` | client | Off by default. Each player opts in for themselves; the server's audio tap ([ADR-005](docs/blueprint/adrs/ADR-005-audio-tap-for-session-transcription.md)) only forwards consenting players' microphones. Changing it reconnects that player. |
 
 The configuration menu (GM only) edits the URL and token in one dialog. The
 module's section on the Settings page shows the connection status.

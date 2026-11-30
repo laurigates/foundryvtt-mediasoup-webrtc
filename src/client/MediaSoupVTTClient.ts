@@ -153,6 +153,13 @@ export interface MediaSoupVTTClientOptions {
   userId?: string;
   /** Room to join (the Foundry world id). Sent in `authenticate`. */
   roomId?: string;
+  /** Display name, sent in `authenticate` to label transcripts. */
+  userName?: string;
+  /**
+   * The player consented to session transcription (ADR-005). Sent as
+   * `transcribe` in `authenticate`; the server taps only consenting players.
+   */
+  transcribe?: boolean;
   /**
    * ICE servers (a TURN relay) given to both transports, for clients that
    * cannot reach the SFU's own candidates. Empty means none.
@@ -179,7 +186,7 @@ export interface MediaSoupVTTClientOptions {
 /** Connection parameters that can change between connects. */
 export type ConnectionParameters = Pick<
   MediaSoupVTTClientOptions,
-  'serverUrl' | 'authToken' | 'userId' | 'roomId' | 'iceServers'
+  'serverUrl' | 'authToken' | 'userId' | 'roomId' | 'iceServers' | 'userName' | 'transcribe'
 >;
 
 export interface ProduceOptions {
@@ -293,6 +300,8 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
   userId: string;
   roomId: string | undefined;
   iceServers: RTCIceServer[];
+  userName: string | undefined;
+  transcribe: boolean;
   /** Sent in `authenticate`; stable for the life of this instance. */
   readonly sessionId: string;
 
@@ -369,6 +378,8 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     this.userId = options.userId ?? '';
     this.roomId = options.roomId;
     this.iceServers = options.iceServers ?? [];
+    this.userName = options.userName;
+    this.transcribe = options.transcribe ?? false;
     this.sessionId = options.sessionId ?? randomSessionId();
     this.#WebSocketImpl = options.WebSocketImpl;
     this.#deviceFactory = options.deviceFactory ?? (() => new Device());
@@ -419,6 +430,8 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     if (params.userId !== undefined) this.userId = params.userId;
     if ('roomId' in params) this.roomId = params.roomId;
     if (params.iceServers !== undefined) this.iceServers = params.iceServers;
+    if ('userName' in params) this.userName = params.userName;
+    if (params.transcribe !== undefined) this.transcribe = params.transcribe;
   }
 
   #setState(state: ClientState, reason?: string): void {
@@ -506,8 +519,11 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
         token: this.authToken,
         sessionId: this.sessionId,
         reconnect: this.#reconnecting,
+        // Only consenting players are transcribed (ADR-005).
+        transcribe: this.transcribe,
       };
       if (this.roomId) auth.roomId = this.roomId;
+      if (this.userName) auth.userName = this.userName;
       try {
         await this.request(SIG_MSG_TYPES.AUTHENTICATE, auth);
       } catch (error) {

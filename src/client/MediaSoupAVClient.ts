@@ -19,6 +19,7 @@ import {
   type MediaTag,
   SETTING_MEDIASOUP_AUTH_TOKEN,
   SETTING_MEDIASOUP_URL,
+  SETTING_TRANSCRIPTION_CONSENT,
 } from '../constants/index.js';
 import { log } from '../utils/logger.js';
 import {
@@ -264,6 +265,8 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       userId: this.#userId,
       roomId: game.world?.id,
       iceServers: relayIceServers(this.settings.get('world', 'turn')),
+      userName: game.user?.name,
+      transcribe: game.settings.get(MODULE_ID, SETTING_TRANSCRIPTION_CONSENT) === true,
     };
     const transport = this.transport;
     const paramsChanged =
@@ -271,6 +274,8 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       transport.authToken !== params.authToken ||
       transport.userId !== params.userId ||
       transport.roomId !== params.roomId ||
+      transport.userName !== params.userName ||
+      transport.transcribe !== params.transcribe ||
       JSON.stringify(transport.iceServers) !== JSON.stringify(params.iceServers);
     if (paramsChanged && (transport.isConnected || transport.isConnecting)) {
       // Do not rely on AVMaster disconnecting first: a live connection to the

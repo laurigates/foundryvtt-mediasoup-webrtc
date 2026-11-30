@@ -97,6 +97,24 @@ describe("core's Relay Server setting", () => {
   });
 });
 
+describe('transcription consent (ADR-005)', () => {
+  const authFrames = () => sfu.requests('authenticate');
+
+  it('sends the player name and no consent by default', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    expect(authFrames().at(-1)).toMatchObject({ transcribe: false, userName: 'Alice' });
+  });
+
+  it('sends consent once the player ticks the setting, reconnecting to do so', async () => {
+    const { master, env } = av();
+    expect(await master.connect()).toBe(true);
+    await env.settings.set('mediasoup-vtt', 'transcriptionConsent', true);
+    expect(await master.connect()).toBe(true);
+    expect(authFrames().at(-1)).toMatchObject({ transcribe: true, userName: 'Alice' });
+  });
+});
+
 describe('capture and send', () => {
   it('captures the AVSettings devices and sends both tracks (push-to-talk starts the mic paused)', async () => {
     const { master, client } = av({

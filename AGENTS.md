@@ -23,9 +23,11 @@ TypeScript + bun + biome. Two parts:
 | `tests/` | Unit and e2e tiers — see `tests/README.md`. |
 | `server/` | The Rust SFU (see `server/README.md`). |
 
-The module registers exactly three settings — `debugLogging` (client),
-`mediaSoupServerUrl` and `mediaSoupAuthToken` (world) — plus the restricted
-`configDialog` menu. Devices, mute, voice mode and push-to-talk belong to core
+The module registers exactly four settings — `debugLogging` and
+`transcriptionConsent` (client), `mediaSoupServerUrl` and `mediaSoupAuthToken`
+(world) — plus the restricted `configDialog` menu. `transcriptionConsent` is
+each player's own opt-in to the server's audio tap (ADR-005); keep it a client
+setting, off by default, so nobody can consent for someone else. Devices, mute, voice mode and push-to-talk belong to core
 AVSettings; do not add module settings for them.
 
 ## Commands

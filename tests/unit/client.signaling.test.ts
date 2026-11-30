@@ -52,6 +52,31 @@ describe('signaling payloads', () => {
     core.disconnect();
   });
 
+  it('does not opt in to transcription unless told to', async () => {
+    const { core } = createCore({ sfu });
+    await core.connect();
+    const first = sfu.lastSocket.sent[0];
+    expect(first?.transcribe).toBe(false);
+    expect(first).not.toHaveProperty('userName');
+    core.disconnect();
+  });
+
+  it('sends transcription consent and the display name in authenticate', async () => {
+    const { core } = createCore({ sfu, transcribe: true, userName: 'Lauri' });
+    await core.connect();
+    expect(sfu.lastSocket.sent[0]).toMatchObject({
+      type: 'authenticate',
+      transcribe: true,
+      userName: 'Lauri',
+    });
+    core.disconnect();
+
+    core.configure({ transcribe: false });
+    await core.connect();
+    expect(sfu.lastSocket.sent[0]).toMatchObject({ transcribe: false, userName: 'Lauri' });
+    core.disconnect();
+  });
+
   it('gives a configured TURN relay to both transports, and none by default', async () => {
     const relay = { urls: 'turns:turn.example:443', username: 'u', credential: 'p' };
     const withRelay = createCore({ sfu, iceServers: [relay] });

@@ -940,12 +940,14 @@ export function seedModuleSettings(values: {
   serverUrl?: string;
   authToken?: string;
   debugLogging?: boolean;
+  transcriptionConsent?: boolean;
 }): void {
   const settings = globals().game.settings as ClientSettingsFake;
   const entries: Array<[string, unknown, string]> = [
     ['mediaSoupServerUrl', values.serverUrl ?? '', 'world'],
     ['mediaSoupAuthToken', values.authToken ?? '', 'world'],
     ['debugLogging', values.debugLogging ?? false, 'client'],
+    ['transcriptionConsent', values.transcriptionConsent ?? false, 'client'],
   ];
   for (const [key, value, scope] of entries) {
     if (!settings.settings.has(`mediasoup-vtt.${key}`)) {
