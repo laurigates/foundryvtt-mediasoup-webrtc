@@ -1,3 +1,9 @@
 # RFC 6455's sample Sec-WebSocket-Key ("the sample nonce") in a curl example,
 # replaced in the next commit; this entry only clears the PR's history scan.
 f597641c53757121b3f1ff9d443463149dd15257:server/README.md:generic-api-key:367
+
+# Public HMAC test vector key (ADR-006), shared with server/src/token.rs; not a
+# secret. These entries clear the PR's history scan for the commit that added it.
+82e8f9d2037679f71777dcfea253875f5d63f356:tests/unit/auth/token.test.ts:generic-api-key:4
+82e8f9d2037679f71777dcfea253875f5d63f356:tests/unit/auth/broker.test.ts:generic-api-key:11
+82e8f9d2037679f71777dcfea253875f5d63f356:tests/unit/avclient.behaviour.test.ts:generic-api-key:102
