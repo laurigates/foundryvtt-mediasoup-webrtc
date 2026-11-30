@@ -27,6 +27,11 @@ pub struct Config {
     /// runs unauthenticated (development only) and logs a warning. See #118.
     pub auth_token: Option<String>,
 
+    /// HMAC key for signed per-user tokens (ADR-006). When set, `authenticate`
+    /// requires a token minted for the claimed user and room, and the shared
+    /// `auth_token` must be unset.
+    pub signing_key: Option<String>,
+
     /// Optional native TLS termination. When set, the server accepts `wss://`
     /// directly; when `None`, it serves plain `ws://` and expects TLS to be
     /// terminated by a reverse proxy.
@@ -205,6 +210,8 @@ impl Config {
                 .ok()
                 .filter(|s| !s.is_empty()),
 
+            signing_key: non_empty_env("MEDIASOUP_SIGNING_KEY"),
+
             tls: match (
                 std::env::var("MEDIASOUP_TLS_CERT")
                     .ok()
@@ -267,6 +274,8 @@ impl Config {
             )));
         }
 
+        self.validate_auth()?;
+
         for listen_ip in &webrtc.listen_ips {
             let ip: IpAddr = listen_ip.ip.parse().map_err(|_| {
                 MediaSoupError::Config(format!(
@@ -293,6 +302,30 @@ impl Config {
             }
         }
 
+        Ok(())
+    }
+
+    /// Reject auth settings that cannot both hold: signed per-user tokens and
+    /// the shared token are alternatives (ADR-006), and a short HMAC key is
+    /// guessable.
+    fn validate_auth(&self) -> crate::error::Result<()> {
+        let Some(key) = &self.signing_key else {
+            return Ok(());
+        };
+        if self.auth_token.is_some() {
+            return Err(MediaSoupError::Config(
+                "MEDIASOUP_SIGNING_KEY and MEDIASOUP_AUTH_TOKEN are both set; per-user \
+                 tokens replace the shared token, so unset MEDIASOUP_AUTH_TOKEN"
+                    .to_string(),
+            ));
+        }
+        if key.len() < crate::token::MIN_KEY_LEN {
+            return Err(MediaSoupError::Config(format!(
+                "MEDIASOUP_SIGNING_KEY is {} bytes; use at least {} (e.g. `openssl rand -hex 32`)",
+                key.len(),
+                crate::token::MIN_KEY_LEN
+            )));
+        }
         Ok(())
     }
 
@@ -408,6 +441,7 @@ mod tests {
                 allow_unannounced,
             },
             auth_token: None,
+            signing_key: None,
             tls: None,
             limits: LimitsConfig::default(),
             tap: None,
@@ -420,6 +454,21 @@ mod tests {
 
     /// The validate() matrix: wildcard IPs need an announced IP unless the
     /// override is set; concrete IPs are always fine.
+    #[test]
+    fn validate_auth_rejects_both_modes_and_short_keys() {
+        let key = "k".repeat(crate::token::MIN_KEY_LEN);
+        let mut config = config_with("10.0.0.5", None, false);
+        config.signing_key = Some(key.clone());
+        assert!(config.validate().is_ok());
+
+        config.auth_token = Some("shared".into());
+        assert!(config.validate().is_err(), "both modes at once");
+
+        config.auth_token = None;
+        config.signing_key = Some(key[1..].to_string());
+        assert!(config.validate().is_err(), "key one byte short");
+    }
+
     #[test]
     fn validate_matrix() {
         // (listen ip, announced ip, allow_unannounced, expect ok)

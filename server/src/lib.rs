@@ -11,6 +11,7 @@ pub mod room;
 pub mod server;
 pub mod signaling;
 pub mod tap;
+pub mod token;
 
 pub use config::Config;
 pub use error::{MediaSoupError, Result};
