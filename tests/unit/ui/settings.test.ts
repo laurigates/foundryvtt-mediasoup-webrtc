@@ -249,6 +249,21 @@ describe('server setting changes', () => {
     expect(env.notifications.info).toHaveBeenCalledWith(en.MEDIASOUPVTT.Notifications.Reconnecting);
   });
 
+  it('reconnects when a player gives or withdraws transcription consent', async () => {
+    vi.useFakeTimers();
+    const master = new AVMaster(new AVSettings());
+    const connect = vi.spyOn(master, 'connect').mockResolvedValue(true);
+    env.game.webrtc = master;
+
+    await env.settings.set('mediasoup-vtt', 'transcriptionConsent', true);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    await env.settings.set('mediasoup-vtt', 'transcriptionConsent', false);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
   it('does not reconnect when A/V is disabled or another client is active', async () => {
     vi.useFakeTimers();
     const master = new AVMaster(new AVSettings({ mode: AVSettings.AV_MODES.DISABLED }));
