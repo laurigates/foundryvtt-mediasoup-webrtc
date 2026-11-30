@@ -30,6 +30,7 @@ async fn test_server_startup() {
         auth_token: None,
         tls: None,
         limits: Default::default(),
+        tap: None,
     };
 
     // Test that server can be created

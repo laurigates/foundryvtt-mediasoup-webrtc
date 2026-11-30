@@ -53,6 +53,7 @@ fn test_config() -> Config {
         auth_token: Some(TOKEN.to_string()),
         tls: None,
         limits: LimitsConfig::default(),
+        tap: None,
     }
 }
 
