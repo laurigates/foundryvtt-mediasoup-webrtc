@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.1.4...foundryvtt-mediasoup-webrtc-v1.2.0) (2026-11-30)
+
+
+### Features
+
+* audio tap, transcription consent and nudge relay for Session Scribe ([#194](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/194)) ([5c44a79](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/5c44a79107e85343dfb74cc73b3045f208f7c500))
+
 ## [1.1.4](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.1.3...foundryvtt-mediasoup-webrtc-v1.1.4) (2026-11-29)
 
 
