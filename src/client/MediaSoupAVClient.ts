@@ -21,6 +21,7 @@ import {
   SETTING_MEDIASOUP_URL,
   SETTING_TRANSCRIPTION_CONSENT,
 } from '../constants/index.js';
+import { tokenBroker } from '../auth/index.js';
 import { log } from '../utils/logger.js';
 import {
   type LocalTrackEnded,
@@ -48,6 +49,22 @@ const DOCK_DISPLAY_PATHS = new Set([
 /** Ideal capture size for the camera. The dock shows small tiles. */
 const VIDEO_IDEAL_WIDTH = 640;
 const VIDEO_IDEAL_HEIGHT = 480;
+
+/**
+ * The token to send in `authenticate`. A non-empty shared token (the legacy
+ * world setting) wins; otherwise a signed per-user token from the broker
+ * (ADR-006), or '' when none could be had and the server will refuse us.
+ */
+async function resolveAuthToken(): Promise<string> {
+  const shared = String(game.settings.get(MODULE_ID, SETTING_MEDIASOUP_AUTH_TOKEN) ?? '');
+  if (shared) return shared;
+  try {
+    return (await tokenBroker()?.getToken()) ?? '';
+  } catch (error) {
+    log(`Could not get a per-user SFU token: ${errorMessage(error)}`, 'warn');
+    return '';
+  }
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -233,7 +250,6 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
    */
   override async connect(): Promise<boolean> {
     const serverUrl = String(game.settings.get(MODULE_ID, SETTING_MEDIASOUP_URL) ?? '');
-    const authToken = String(game.settings.get(MODULE_ID, SETTING_MEDIASOUP_AUTH_TOKEN) ?? '');
 
     try {
       validateServerUrl(serverUrl);
@@ -261,6 +277,10 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       return false;
     }
 
+    const tokenGeneration = this.#connectGeneration;
+    const authToken = await resolveAuthToken();
+    // A disconnect while the token was being fetched supersedes this connect.
+    if (tokenGeneration !== this.#connectGeneration) return false;
     const params = {
       serverUrl,
       authToken,

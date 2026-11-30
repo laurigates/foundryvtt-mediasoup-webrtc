@@ -81,14 +81,22 @@ function statusOf(root: HTMLElement): { state?: string; text?: string | null } {
 }
 
 describe('registerSettings', () => {
-  it('registers exactly the four module settings', () => {
+  it('registers exactly the five module settings', () => {
     const ids = [...env.settings.settings.keys()].filter((k) => k.startsWith('mediasoup-vtt.'));
     expect(ids.sort()).toEqual([
       'mediasoup-vtt.debugLogging',
       'mediasoup-vtt.mediaSoupAuthToken',
       'mediasoup-vtt.mediaSoupServerUrl',
+      'mediasoup-vtt.mediaSoupSigningKey',
       'mediasoup-vtt.transcriptionConsent',
     ]);
+  });
+
+  it('keeps the signing key in this browser and out of Configure Settings (ADR-006)', () => {
+    const config = env.settings.settings.get('mediasoup-vtt.mediaSoupSigningKey');
+    expect(config).toMatchObject({ scope: 'client', config: false, type: String, default: '' });
+    expect(typeof getProperty(en, config?.name)).toBe('string');
+    expect(typeof getProperty(en, config?.hint)).toBe('string');
   });
 
   it('gives each setting its scope, type, default and a localized name that exists in lang/en.json', () => {

@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { resetTokenBroker } from '../../src/auth/index';
 import { relayIceServers } from '../../src/client/MediaSoupAVClient';
 import { FakeSfu } from './helpers/fake-ws';
 import {
@@ -94,6 +95,40 @@ describe("core's Relay Server setting", () => {
     expect(await master.connect()).toBe(true);
     expect(client.transport.iceServers).toEqual([]);
     expect(handlers.slice(2).map((h) => h.iceServers ?? [])).toEqual([[], []]);
+  });
+});
+
+describe('per-user SFU tokens (ADR-006)', () => {
+  const KEY = '0123456789abcdef0123456789abcdef';
+  const authFrames = () => sfu.requests('authenticate');
+  const claims = (token: string) =>
+    JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'));
+
+  beforeEach(() => {
+    resetTokenBroker();
+    env.game.socket = { emit: vi.fn(), on: vi.fn(), off: vi.fn() };
+  });
+  afterEach(() => {
+    resetTokenBroker();
+    delete env.game.socket;
+  });
+
+  it('a GM holding the signing key connects with a token for its own user and world', async () => {
+    sfu = new FakeSfu({ token: null });
+    const { master } = av({ authToken: '' });
+    await env.settings.set('mediasoup-vtt', 'mediaSoupSigningKey', KEY);
+    expect(await master.connect()).toBe(true);
+
+    const token = authFrames().at(-1)?.token as string;
+    expect(token.startsWith('v1.')).toBe(true);
+    expect(claims(token)).toMatchObject({ sub: LOCAL_USER_ID, room: env.game.world.id });
+  });
+
+  it('a configured shared token still wins (legacy servers)', async () => {
+    const { master } = av();
+    await env.settings.set('mediasoup-vtt', 'mediaSoupSigningKey', KEY);
+    expect(await master.connect()).toBe(true);
+    expect(authFrames().at(-1)?.token).toBe(TOKEN);
   });
 });
 
