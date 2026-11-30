@@ -66,3 +66,8 @@ documents:
       title: Audio tap for session transcription
       status: accepted
       created: 2026-11-30
+    - id: ADR-006
+      file: adrs/ADR-006-signed-per-user-tokens.md
+      title: Signed per-user tokens issued by a GM's browser
+      status: accepted
+      created: 2026-11-30

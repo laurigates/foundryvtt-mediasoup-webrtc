@@ -80,7 +80,8 @@ empty or unrecognised value means the default.
 | `MEDIASOUP_ENABLE_UDP` | on | Offer UDP ICE candidates. |
 | `MEDIASOUP_ENABLE_TCP` | on | Offer TCP ICE candidates (fallback for networks that block UDP). |
 | `MEDIASOUP_PREFER_UDP` | on | Give UDP candidates a higher ICE priority than TCP. |
-| `MEDIASOUP_AUTH_TOKEN` | unset | Shared secret clients must send in `authenticate`. Unset or empty means **no authentication** (a warning is logged). Use the same value as the module's server token setting. |
+| `MEDIASOUP_SIGNING_KEY` | unset | HMAC key for signed per-user tokens ([ADR-006](../docs/blueprint/adrs/ADR-006-signed-per-user-tokens.md)). At least 32 bytes. When set, `authenticate` needs a token minted for that user and room, and `MEDIASOUP_AUTH_TOKEN` must be unset. Enter the same value in the module's config dialog as a GM. |
+| `MEDIASOUP_AUTH_TOKEN` | unset | Legacy shared secret clients must send in `authenticate`. Any holder can connect as any user; prefer `MEDIASOUP_SIGNING_KEY`. With neither set there is **no authentication** (a warning is logged). |
 | `MEDIASOUP_TLS_CERT` | unset | PEM certificate chain for native `wss://`. |
 | `MEDIASOUP_TLS_KEY` | unset | PEM private key for native `wss://`. TLS is enabled only when both are set; with just one, the server serves plain `ws://`. |
 | `MEDIASOUP_MAX_CONNECTIONS` | `500` | Most open WebSocket connections in total. `0` means unlimited; unset, empty or unparsable means the default. |
@@ -257,12 +258,16 @@ room.
 ### Connection lifecycle
 
 1. **Authenticate.** The first text frame must be `authenticate`, sent within
-   30 seconds. `token` must equal `MEDIASOUP_AUTH_TOKEN` (compared in constant
-   time; ignored when no token is configured). A wrong token, an invalid
-   `roomId`, a different first message or a timeout gets an error reply (when
-   the frame had a `requestId`) and the connection is dropped. `userId` is the
-   Foundry user id; if missing, the server uses a random id. The success reply
-   is sent only after the peer has joined its room.
+   30 seconds. With `MEDIASOUP_SIGNING_KEY` set, `token` must be a per-user
+   token (`v1.<payload>.<mac>`, see ADR-006) signed for the `roomId` being
+   joined; the peer's identity is the token's user, and a `userId` that
+   differs is refused. Otherwise `token` must equal `MEDIASOUP_AUTH_TOKEN`
+   (compared in constant time; ignored when no token is configured), and
+   `userId` is taken as given; if missing, the server uses a random id. A
+   wrong token, an invalid `roomId`, a different first message or a timeout
+   gets an error reply (when the frame had a `requestId`) and the connection
+   is dropped. The success reply is sent only after the peer has joined its
+   room.
 2. **Same user, same room.** When a `userId` joins a room it is already in (a
    reload, a second tab, a half-dead socket), the older connection is evicted:
    the other peers get `producerClosed` for its producers, its resources are
@@ -414,10 +419,18 @@ WantedBy=multi-user.target
 ## Module settings
 
 In Foundry, enable A/V in the Audio/Video configuration and set the module
-settings **MediaSoup Server WebSocket URL** (`ws://host:3000`, or `wss://...`
-behind TLS) and **MediaSoup Server Auth Token** (the value of
-`MEDIASOUP_AUTH_TOKEN`). The token is a world setting, so every player of the
-world can read it.
+setting **MediaSoup Server WebSocket URL** (`ws://host:3000`, or `wss://...`
+behind TLS). Then, as a GM, open the module's configuration dialog and enter
+**Per-user Token Signing Key** (the value of `MEDIASOUP_SIGNING_KEY`). The key
+stays in that GM's browser; while that GM is online, each player's browser
+asks it for a token signed for the player's own user and keeps it for seven
+days. A player who has never received a token cannot join A/V until a GM with
+the key has been online once.
+
+The older **MediaSoup Server Auth Token** (`MEDIASOUP_AUTH_TOKEN`) still works,
+but it is a world setting: every player can read it and connect as anyone.
+Leave it blank when you use the signing key; a non-empty value takes
+precedence.
 
 ## Troubleshooting
 
@@ -436,8 +449,11 @@ world can read it.
 - **`failed to bind host port ... address already in use` at container
   start:** a port inside the RTC range is taken; see
   [Choosing the RTC range](#choosing-the-rtc-range).
-- **`Invalid authentication token`:** the module's token does not match
-  `MEDIASOUP_AUTH_TOKEN`.
+- **`Invalid authentication token`:** with a signing key, the GM's key does
+  not match `MEDIASOUP_SIGNING_KEY`, the shared token setting is still filled
+  in, or no GM with the key has been online to issue the player a token (the
+  server log names the reason). Without one, the module's token does not
+  match `MEDIASOUP_AUTH_TOKEN`.
 - **One client keeps dropping another:** both use the same Foundry user; see
   close code 4001 above.
 - **More detail:** `RUST_LOG=mediasoup_server=debug` and, for ICE/DTLS,
