@@ -541,13 +541,22 @@ impl RoomTap {
 
         // A closed producer closes its consumer; drop the stream so the
         // receiver gets `streamStop`.
+        //
+        // The removal runs on the tokio runtime, never inside the callback:
+        // mediasoup calls this on its channel thread while holding its
+        // notification-handler lock, and dropping the last `Consumer` there
+        // drops its subscription, which takes that same lock and deadlocks
+        // the channel thread (every later worker request then hangs).
         let streams: Weak<DashMap<String, TapStream>> = Arc::downgrade(&self.streams);
         let closed_id = producer_id.clone();
+        let runtime = tokio::runtime::Handle::current();
         consumer
             .on_producer_close(move || {
-                if let Some(streams) = streams.upgrade() {
-                    streams.remove(&closed_id);
-                }
+                runtime.spawn(async move {
+                    if let Some(streams) = streams.upgrade() {
+                        streams.remove(&closed_id);
+                    }
+                });
             })
             .detach();
 
