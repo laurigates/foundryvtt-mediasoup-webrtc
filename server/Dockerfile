@@ -45,8 +45,11 @@ RUN touch src/main.rs src/lib.rs && cargo build --release
 # Runtime stage
 FROM debian:bookworm-slim
 
-# Install runtime dependencies including netcat for health checks
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install runtime dependencies including netcat for health checks. The
+# upgrade pulls Debian security fixes the base tag may not carry yet, so the
+# release scan does not fail on fixed CVEs (it blocks on fixed HIGH/CRITICAL).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
     netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
