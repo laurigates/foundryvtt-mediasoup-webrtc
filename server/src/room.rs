@@ -1588,6 +1588,21 @@ mod tests {
         assert!(packet.ends_with(&payload), "payload not forwarded as-is");
     }
 
+    /// Unwrap a timeout, aborting the test binary on expiry. A deadlocked
+    /// mediasoup worker also blocks `WorkerManager`'s drop while a panic
+    /// unwinds, so a panic would hang with its message still captured.
+    /// Writing to `io::stderr()` directly bypasses libtest's capture.
+    fn or_abort<T>(result: std::result::Result<T, tokio::time::error::Elapsed>, what: &str) -> T {
+        result.unwrap_or_else(|_| {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "worker deadlock suspected: {what} did not happen within 5 s; aborting"
+            );
+            std::process::abort()
+        })
+    }
+
     /// A producer closing while it is tapped ends the stream without wedging
     /// the worker. The consumer used to be dropped inside mediasoup's
     /// producer-close callback, which self-deadlocks mediasoup's channel
@@ -1630,8 +1645,8 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
-        .await
-        .expect("streamStop after the producer closed");
+        .await;
+        let stop = or_abort(stop, "streamStop after the producer closed");
         assert_eq!(
             stop,
             TapEvent::Stop {
@@ -1641,12 +1656,12 @@ mod tests {
         assert_eq!(tap.stream_count(), 0);
 
         // The worker still answers.
-        let _second = tokio::time::timeout(
+        let second = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             room.create_webrtc_transport(&peer.id, &loopback_listen()),
         )
-        .await
-        .expect("worker request after producer close timed out")
-        .expect("transport");
+        .await;
+        let _second =
+            or_abort(second, "a worker request after the producer closed").expect("transport");
     }
 }
