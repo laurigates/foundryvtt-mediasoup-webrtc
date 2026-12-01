@@ -81,6 +81,8 @@ describe('module entry (src/mediasoup-vtt.ts)', () => {
       'mediasoup-vtt.debugLogging',
       'mediasoup-vtt.mediaSoupAuthToken',
       'mediasoup-vtt.mediaSoupServerUrl',
+      'mediasoup-vtt.mediaSoupSigningKey',
+      'mediasoup-vtt.transcriptionConsent',
     ]);
     expect([...env.settings.menus.keys()]).toEqual(['mediasoup-vtt.configDialog']);
     expect(document.getElementById('mediasoup-vtt-styles')?.textContent).toContain(

@@ -10,6 +10,8 @@ description = "MediaSoup server for FoundryVTT WebRTC plugin"
 # MediaSoup core. The bundled C++ worker (mediasoup-sys) needs a C++20
 # compiler, Python >= 3.10, meson and ninja at build time.
 mediasoup = "=0.29.0"
+# Type of the handler handles mediasoup returns (kept alive by the audio tap).
+event-listener-primitives = "=2.0.3"
 
 # WebSocket server
 tokio-tungstenite = "=0.30.0"
@@ -30,6 +32,11 @@ uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 # Logging (`env-filter` enables RUST_LOG)
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+
+# Signed per-user tokens (ADR-006): HMAC-SHA256 from ring (already in the tree
+# via tokio-rustls) and unpadded base64url.
+ring = "=0.17.14"
+base64 = "=0.23.1"
 
 # Error handling
 anyhow = "=1.0.105"

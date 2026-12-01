@@ -18,6 +18,7 @@ import {
   SETTING_DEBUG_LOGGING,
   SETTING_MEDIASOUP_AUTH_TOKEN,
   SETTING_MEDIASOUP_URL,
+  SETTING_TRANSCRIPTION_CONSENT,
   SIG_MSG_TYPES,
   SIGNALING_REQUEST_TIMEOUT_MS,
 } from '../../src/constants/index';
@@ -42,6 +43,7 @@ describe('persisted setting keys', () => {
     expect(SETTING_MEDIASOUP_URL).toBe('mediaSoupServerUrl');
     expect(SETTING_MEDIASOUP_AUTH_TOKEN).toBe('mediaSoupAuthToken');
     expect(SETTING_DEBUG_LOGGING).toBe('debugLogging');
+    expect(SETTING_TRANSCRIPTION_CONSENT).toBe('transcriptionConsent');
   });
 
   it('no longer export the pre-AVClient keys (devices and auto-connect come from core AVSettings)', () => {
@@ -120,6 +122,7 @@ describe('signaling message-type contract', () => {
       PRODUCER_CLOSED: 'producerClosed',
       PRODUCER_PAUSED: 'producerPaused',
       PRODUCER_RESUMED: 'producerResumed',
+      NUDGE: 'nudge',
     });
   });
 

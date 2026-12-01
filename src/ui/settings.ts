@@ -11,7 +11,9 @@ import {
   MODULE_ID,
   SETTING_DEBUG_LOGGING,
   SETTING_MEDIASOUP_AUTH_TOKEN,
+  SETTING_MEDIASOUP_SIGNING_KEY,
   SETTING_MEDIASOUP_URL,
+  SETTING_TRANSCRIPTION_CONSENT,
 } from '../constants/index.js';
 import { log } from '../utils/logger.js';
 import { MediaSoupConfigDialog } from './configDialog.js';
@@ -128,6 +130,34 @@ export function registerSettings(): void {
     default: '',
     onChange: (value: string) => {
       log(`MediaSoup auth token changed (length: ${value ? value.length : 0})`);
+      scheduleReconnect();
+    },
+  });
+
+  // Not shown in Configure Settings: a GM enters it in the restricted config
+  // dialog. Client scope keeps it in this browser's localStorage only.
+  game.settings.register(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY, {
+    name: 'MEDIASOUPVTT.Settings.SigningKey.Name',
+    hint: 'MEDIASOUPVTT.Settings.SigningKey.Hint',
+    scope: 'client',
+    config: false,
+    type: String,
+    default: '',
+    onChange: (value: string) => {
+      log(`MediaSoup signing key ${value ? 'set' : 'cleared'} in this browser`);
+      scheduleReconnect();
+    },
+  });
+
+  game.settings.register(MODULE_ID, SETTING_TRANSCRIPTION_CONSENT, {
+    name: 'MEDIASOUPVTT.Settings.TranscriptionConsent.Name',
+    hint: 'MEDIASOUPVTT.Settings.TranscriptionConsent.Hint',
+    scope: 'client',
+    config: true,
+    type: Boolean,
+    default: false,
+    onChange: (value: boolean) => {
+      log(`Transcription consent ${value ? 'given' : 'withdrawn'}`);
       scheduleReconnect();
     },
   });

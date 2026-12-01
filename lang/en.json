@@ -11,7 +11,15 @@
       },
       "AuthToken": {
         "Name": "MediaSoup Server Auth Token",
-        "Hint": "Shared secret required by the MediaSoup server (its MEDIASOUP_AUTH_TOKEN). Leave blank if the server runs without authentication. Stored as a world setting, so every player in the world can read it."
+        "Hint": "Legacy shared secret (the server's MEDIASOUP_AUTH_TOKEN). Stored as a world setting, so every player can read it and connect as anyone. Prefer the signing key below and leave this blank."
+      },
+      "SigningKey": {
+        "Name": "Per-user Token Signing Key",
+        "Hint": "The server's MEDIASOUP_SIGNING_KEY (at least 32 characters, e.g. from `openssl rand -hex 32`). Kept only in this browser. While a GM with this key is online, it gives each player a signed token for their own user, so nobody can connect as someone else. Clear the shared token above when you use this."
+      },
+      "TranscriptionConsent": {
+        "Name": "Allow session transcription",
+        "Hint": "Lets the table's transcription service (Session Scribe) transcribe your microphone while you are in the call. Off by default. Only players who turn this on are transcribed, and only text is kept, never audio. Changing it reconnects your audio and video."
       }
     },
     "Menu": {
@@ -26,7 +34,8 @@
       "ServerUrlPattern": "Enter a WebSocket URL starting with ws:// or wss://",
       "GMOnly": "Only a Gamemaster can change the server settings.",
       "Save": "Save Changes",
-      "Saved": "MediaSoupVTT: configuration saved."
+      "Saved": "MediaSoupVTT: configuration saved.",
+      "SigningKeyTooShort": "MediaSoupVTT: the signing key must be at least 32 characters, like the server's MEDIASOUP_SIGNING_KEY. It was not saved."
     },
     "SettingsHelp": {
       "Title": "Quick Setup Guide",
@@ -50,6 +59,9 @@
       "Reconnected": "Reconnected to the MediaSoup server.",
       "ReconnectFailed": "Could not reconnect to the MediaSoup server. {reason}",
       "Replaced": "Audio/video moved to your newer session for this user."
+    },
+    "Nudge": {
+      "Notification": "{from}: {text}"
     }
   }
 }

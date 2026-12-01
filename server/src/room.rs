@@ -1,6 +1,7 @@
 use crate::config::ListenIp;
 use crate::error::{MediaSoupError, Result};
 use crate::signaling::{OutgoingMessage, ProducerInfo};
+use crate::tap::{AudioTap, RoomTap};
 use dashmap::DashMap;
 use mediasoup::prelude::*;
 use serde_json::Value;
@@ -18,9 +19,10 @@ use uuid::Uuid;
 /// should treat it as "do not auto-reconnect", or two tabs of one user would
 /// keep evicting each other.
 ///
-/// The user id is client-supplied and not authenticated beyond the shared
-/// token, so anyone holding the token can replace any user's connection (a
-/// denial of service against, say, the GM) until per-user tokens exist.
+/// With `MEDIASOUP_SIGNING_KEY` the user id comes from a signed per-user token
+/// (ADR-006), so only that user can replace their own connection. In legacy
+/// shared-token mode the id is client-supplied, and anyone holding the token
+/// can replace any user's connection.
 pub const CLOSE_CODE_REPLACED: u16 = 4001;
 
 /// Most WebRTC transports one peer may hold. The module opens two (send and
@@ -174,6 +176,14 @@ impl TransportListenOptions {
     }
 }
 
+/// Optional identity details from `authenticate`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerProfile {
+    pub session_id: Option<String>,
+    pub user_name: Option<String>,
+    pub transcribe: bool,
+}
+
 /// Represents a peer connection in a room
 #[derive(Debug)]
 pub struct Peer {
@@ -181,6 +191,11 @@ pub struct Peer {
     pub user_id: String,
     /// The client's per-page session id (`authenticate.sessionId`), if sent.
     pub session_id: Option<String>,
+    /// Display name the client sent (`authenticate.userName`), if any.
+    pub user_name: Option<String>,
+    /// The player consented to transcription (`authenticate.transcribe`).
+    /// Only then are its audio producers handed to the audio tap (ADR-005).
+    pub transcribe: bool,
     pub transports: DashMap<String, WebRtcTransport>,
     pub producers: DashMap<String, Producer>,
     pub consumers: DashMap<String, Consumer>,
@@ -201,10 +216,28 @@ impl Peer {
         session_id: Option<String>,
         message_sender: mpsc::Sender<OutgoingMessage>,
     ) -> Self {
+        Self::with_profile(
+            user_id,
+            PeerProfile {
+                session_id,
+                ..PeerProfile::default()
+            },
+            message_sender,
+        )
+    }
+
+    /// A peer with everything the client sent in `authenticate`.
+    pub fn with_profile(
+        user_id: String,
+        profile: PeerProfile,
+        message_sender: mpsc::Sender<OutgoingMessage>,
+    ) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             user_id,
-            session_id,
+            session_id: profile.session_id,
+            user_name: profile.user_name,
+            transcribe: profile.transcribe,
             transports: DashMap::new(),
             producers: DashMap::new(),
             consumers: DashMap::new(),
@@ -280,6 +313,8 @@ pub struct Room {
     pub id: String,
     pub router: Router,
     pub peers: Arc<DashMap<String, Arc<Peer>>>,
+    /// Audio tap for consenting peers, when the server has one (ADR-005).
+    pub tap: Option<RoomTap>,
     /// Serializes joins so "evict same-user peers, then insert" is atomic with
     /// respect to other joins.
     join_lock: Mutex<()>,
@@ -288,6 +323,11 @@ pub struct Room {
 impl Room {
     /// Create a new room with a MediaSoup router
     pub async fn new(id: String, worker: &Worker) -> Result<Self> {
+        Self::with_tap(id, worker, None).await
+    }
+
+    /// Create a room whose consenting peers' audio goes to `tap`.
+    pub async fn with_tap(id: String, worker: &Worker, tap: Option<Arc<AudioTap>>) -> Result<Self> {
         let router = worker
             .create_router(RouterOptions::new(Self::media_codecs()))
             .await?;
@@ -295,6 +335,7 @@ impl Room {
         info!("Created room {} with router {}", id, router.id());
 
         Ok(Self {
+            tap: tap.map(|tap| RoomTap::new(tap, id.clone())),
             id,
             router,
             peers: Arc::new(DashMap::new()),
@@ -389,6 +430,7 @@ impl Room {
             .map(|producer| producer.id().to_string())
             .collect();
         for producer_id in producer_ids {
+            self.untap(&producer_id);
             self.notify_producer_closed(&peer.id, &producer_id);
         }
         peer.close();
@@ -437,6 +479,19 @@ impl Room {
                 warn!("Failed to send message to peer {}: {}", peer.id, e);
             }
         }
+    }
+
+    /// Send a message to every peer of `user_id` (each tab or session that
+    /// user has open). Returns how many peers it was queued for.
+    pub fn send_to_user(&self, user_id: &str, message: OutgoingMessage) -> usize {
+        let mut sent = 0;
+        for peer in self.peers.iter().filter(|p| p.user_id == user_id) {
+            match peer.send_message(message.clone()) {
+                Ok(()) => sent += 1,
+                Err(e) => warn!("Failed to send message to peer {}: {}", peer.id, e),
+            }
+        }
+        sent
     }
 
     /// Every producer in the room except those owned by `peer_id` (the
@@ -580,8 +635,41 @@ impl Room {
         );
 
         self.broadcast_to_others(&peer.id, notification);
+        self.tap_if_consented(&peer, &producer).await;
 
         Ok(producer)
+    }
+
+    /// Hand a new audio producer to the audio tap when the server has one and
+    /// its peer consented. A tap failure is logged and never fails `produce`.
+    async fn tap_if_consented(&self, peer: &Peer, producer: &Producer) {
+        let Some(tap) = &self.tap else { return };
+        if !peer.transcribe || producer.kind() != MediaKind::Audio {
+            return;
+        }
+        if let Err(e) = tap
+            .attach(
+                &self.router,
+                &peer.user_id,
+                peer.user_name.as_deref(),
+                producer,
+            )
+            .await
+        {
+            warn!(
+                "Could not tap producer {} of peer {}: {}",
+                producer.id(),
+                peer.id,
+                e
+            );
+        }
+    }
+
+    /// Stop tapping a producer, if it was tapped.
+    fn untap(&self, producer_id: &str) {
+        if let Some(tap) = &self.tap {
+            tap.detach(producer_id);
+        }
     }
 
     /// Close one of the peer's own producers and announce `producerClosed` to
@@ -593,6 +681,7 @@ impl Room {
             .remove(producer_id)
             .ok_or_else(|| MediaSoupError::ProducerNotFound(producer_id.to_string()))?;
 
+        self.untap(producer_id);
         self.notify_producer_closed(&peer.id, producer_id);
         // Dropping the last handle closes the producer in the worker, which in
         // turn closes every consumer of it (see `create_consumer`).
@@ -802,6 +891,7 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tap::{StreamInfo, TapEvent, TapReceivers};
     use mediasoup::worker::WorkerSettings;
     use mediasoup::worker_manager::WorkerManager;
 
@@ -886,6 +976,35 @@ mod tests {
         let (tx, rx) = mpsc::channel(PEER_QUEUE_CAPACITY);
         let peer = Peer::with_session(user_id.to_string(), Some(session_id.to_string()), tx);
         (Arc::new(peer), rx)
+    }
+
+    /// `send_to_user` reaches every peer (tab) of that user and nobody else.
+    #[tokio::test]
+    async fn send_to_user_reaches_only_that_users_peers() {
+        let (_manager, _worker, room) = test_room().await;
+        // A user holds one peer per room: a second tab evicts the first
+        // (`join_peer`), so only the newest tab receives the nudge.
+        let (tab1, mut rx_tab1) = new_session_peer("user-a", "tab-1");
+        let (tab2, mut rx_tab2) = new_session_peer("user-a", "tab-2");
+        let (other, mut rx_other) = new_peer("user-b");
+        room.add_peer(tab1);
+        room.add_peer(tab2);
+        room.add_peer(other);
+
+        let note = OutgoingMessage::notification("nudge", serde_json::json!({ "text": "hi" }));
+        assert_eq!(room.send_to_user("user-a", note.clone()), 1);
+        let got = rx_tab2
+            .try_recv()
+            .expect("user-a's current tab got the nudge");
+        assert_eq!(got.msg_type.as_deref(), Some("nudge"));
+        assert!(
+            !std::iter::from_fn(|| rx_tab1.try_recv().ok())
+                .any(|m| m.msg_type.as_deref() == Some("nudge")),
+            "the evicted tab must not get the nudge"
+        );
+        assert!(rx_other.try_recv().is_err());
+
+        assert_eq!(room.send_to_user("nobody", note), 0);
     }
 
     /// A reconnect replaces only its own session's stale connection; it never
@@ -1286,5 +1405,264 @@ mod tests {
         let mut bad_ip = loopback_listen();
         bad_ip.listen_ips[0].ip = "nope".to_string();
         assert!(bad_ip.listen_infos().is_err(), "no silent 0.0.0.0 fallback");
+    }
+
+    // --- Audio tap (ADR-005) ---
+
+    async fn tapped_room() -> (WorkerManager, Worker, Room, TapReceivers) {
+        let worker_manager = WorkerManager::new();
+        let worker = worker_manager
+            .create_worker(WorkerSettings::default())
+            .await
+            .expect("failed to spawn mediasoup worker");
+        let (tap, receivers) = AudioTap::new(64);
+        let room = Room::with_tap("world".to_string(), &worker, Some(tap))
+            .await
+            .expect("failed to create room");
+        (worker_manager, worker, room, receivers)
+    }
+
+    fn profile_peer(
+        user_id: &str,
+        user_name: Option<&str>,
+        transcribe: bool,
+    ) -> (Arc<Peer>, mpsc::Receiver<OutgoingMessage>) {
+        let (tx, rx) = mpsc::channel(PEER_QUEUE_CAPACITY);
+        let profile = PeerProfile {
+            session_id: None,
+            user_name: user_name.map(str::to_string),
+            transcribe,
+        };
+        (
+            Arc::new(Peer::with_profile(user_id.to_string(), profile, tx)),
+            rx,
+        )
+    }
+
+    fn expect_start(receivers: &mut TapReceivers) -> StreamInfo {
+        match receivers.control.try_recv() {
+            Ok(TapEvent::Start(info)) => info,
+            other => panic!("expected streamStart, got {other:?}"),
+        }
+    }
+
+    /// Only the consenting peer's audio is tapped, labelled with its identity,
+    /// and closing the producer ends the stream.
+    #[tokio::test]
+    async fn tap_forwards_only_consenting_audio() {
+        let (_manager, _worker, room, mut receivers) = tapped_room().await;
+        let (yes, _rx_yes) = profile_peer("user-yes", Some("Lauri"), true);
+        let (no, _rx_no) = profile_peer("user-no", None, false);
+        room.add_peer(yes.clone());
+        room.add_peer(no.clone());
+
+        let tapped = produce_audio(&room, &yes, 1111).await;
+        let _untapped = produce_audio(&room, &no, 2222).await;
+
+        let info = expect_start(&mut receivers);
+        assert_eq!(info.room_id, "world");
+        assert_eq!(info.user_id, "user-yes");
+        assert_eq!(info.user_name.as_deref(), Some("Lauri"));
+        assert_eq!(info.producer_id, tapped.id().to_string());
+        assert_eq!(info.mime_type, "audio/opus");
+        assert_eq!(info.clock_rate, 48000);
+        assert!(
+            receivers.control.try_recv().is_err(),
+            "non-consenting peer tapped"
+        );
+
+        let tap = room.tap.as_ref().expect("room has a tap");
+        assert_eq!(tap.stream_count(), 1);
+
+        room.close_producer(&yes.id, &tapped.id().to_string())
+            .expect("close");
+        assert_eq!(
+            receivers.control.try_recv().ok(),
+            Some(TapEvent::Stop {
+                stream_id: info.stream_id
+            })
+        );
+        assert_eq!(tap.stream_count(), 0);
+    }
+
+    /// A consenting peer that leaves the room ends its streams.
+    #[tokio::test]
+    async fn tap_stream_ends_when_peer_leaves() {
+        let (_manager, _worker, room, mut receivers) = tapped_room().await;
+        let (peer, _rx) = profile_peer("user-a", None, true);
+        room.add_peer(peer.clone());
+        let _producer = produce_audio(&room, &peer, 3333).await;
+        let info = expect_start(&mut receivers);
+
+        assert!(room.remove_peer(&peer.id));
+        assert_eq!(
+            receivers.control.try_recv().ok(),
+            Some(TapEvent::Stop {
+                stream_id: info.stream_id
+            })
+        );
+    }
+
+    /// A server without a tap ignores the consent flag.
+    #[tokio::test]
+    async fn room_without_tap_ignores_consent() {
+        let (_manager, _worker, room) = test_room().await;
+        let (peer, _rx) = profile_peer("user-a", None, true);
+        room.add_peer(peer.clone());
+        let _producer = produce_audio(&room, &peer, 4444).await;
+        assert!(room.tap.is_none());
+    }
+
+    /// RTP sent to a producer reaches the tap queue as packets tagged with the
+    /// stream id, carrying the payload type announced in `streamStart`.
+    #[tokio::test]
+    async fn tap_forwards_rtp_packets() {
+        let (_manager, _worker, room, mut receivers) = tapped_room().await;
+        let mut options = PlainTransportOptions::new(ListenInfo {
+            protocol: Protocol::Udp,
+            ip: "127.0.0.1".parse().unwrap(),
+            announced_address: None,
+            port: None,
+            port_range: None,
+            expose_internal_ip: false,
+            flags: None,
+            send_buffer_size: None,
+            recv_buffer_size: None,
+        });
+        options.comedia = true;
+        let plain = room
+            .router
+            .create_plain_transport(options)
+            .await
+            .expect("plain transport");
+        let ssrc = 5555u32;
+        let producer = plain
+            .produce(ProducerOptions::new(
+                MediaKind::Audio,
+                opus_rtp_parameters(ssrc),
+            ))
+            .await
+            .expect("produce");
+
+        let tap = room.tap.as_ref().expect("room has a tap");
+        let stream_id = tap
+            .attach(&room.router, "user-a", None, &producer)
+            .await
+            .expect("attach");
+        let info = expect_start(&mut receivers);
+        assert_eq!(info.stream_id, stream_id);
+
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("127.0.0.1:{}", plain.tuple().local_port());
+        let payload = [0xfc, 0xff, 0xfe];
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut seq: u16 = 0;
+        let received = loop {
+            let mut packet = vec![0x80, 111];
+            packet.extend_from_slice(&seq.to_be_bytes());
+            packet.extend_from_slice(&(u32::from(seq) * 960).to_be_bytes());
+            packet.extend_from_slice(&ssrc.to_be_bytes());
+            packet.extend_from_slice(&payload);
+            socket.send_to(&packet, &target).await.unwrap();
+            seq = seq.wrapping_add(1);
+            if let Ok(Some(event)) =
+                tokio::time::timeout(std::time::Duration::from_millis(50), receivers.rtp.recv())
+                    .await
+            {
+                break event;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no RTP reached the tap"
+            );
+        };
+
+        let TapEvent::Rtp {
+            stream_id: got,
+            packet,
+        } = received
+        else {
+            panic!("expected RTP, got {received:?}");
+        };
+        assert_eq!(got, stream_id);
+        assert_eq!(packet[1] & 0x7f, info.payload_type);
+        assert!(packet.ends_with(&payload), "payload not forwarded as-is");
+    }
+
+    /// Unwrap a timeout, aborting the test binary on expiry. A deadlocked
+    /// mediasoup worker also blocks `WorkerManager`'s drop while a panic
+    /// unwinds, so a panic would hang with its message still captured.
+    /// Writing to `io::stderr()` directly bypasses libtest's capture.
+    fn or_abort<T>(result: std::result::Result<T, tokio::time::error::Elapsed>, what: &str) -> T {
+        result.unwrap_or_else(|_| {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "worker deadlock suspected: {what} did not happen within 5 s; aborting"
+            );
+            std::process::abort()
+        })
+    }
+
+    /// A producer closing while it is tapped ends the stream without wedging
+    /// the worker. The consumer used to be dropped inside mediasoup's
+    /// producer-close callback, which self-deadlocks mediasoup's channel
+    /// thread; every later request to the worker then hung (#194 follow-up).
+    #[tokio::test]
+    async fn closing_a_tapped_producer_keeps_the_worker_responsive() {
+        let (_manager, _worker, room, mut receivers) = tapped_room().await;
+        let (peer, _rx) = profile_peer("user-a", None, true);
+        room.add_peer(peer.clone());
+        let transport = room
+            .create_webrtc_transport(&peer.id, &loopback_listen())
+            .await
+            .expect("transport");
+        let producer = room
+            .create_producer(
+                &peer.id,
+                &transport.id().to_string(),
+                MediaKind::Audio,
+                opus_rtp_parameters(7777),
+                None,
+                false,
+            )
+            .await
+            .expect("produce");
+        let info = expect_start(&mut receivers);
+        let tap = room.tap.as_ref().expect("room has a tap");
+        assert_eq!(tap.stream_count(), 1);
+
+        // Close the producer behind the tap's back (not via close_producer,
+        // which detaches first), so the producer-close callback does the
+        // cleanup.
+        peer.producers.clear();
+        drop(producer);
+
+        let stop = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = receivers.control.try_recv() {
+                    break event;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let stop = or_abort(stop, "streamStop after the producer closed");
+        assert_eq!(
+            stop,
+            TapEvent::Stop {
+                stream_id: info.stream_id
+            }
+        );
+        assert_eq!(tap.stream_count(), 0);
+
+        // The worker still answers.
+        let second = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            room.create_webrtc_transport(&peer.id, &loopback_listen()),
+        )
+        .await;
+        let _second =
+            or_abort(second, "a worker request after the producer closed").expect("transport");
     }
 }

@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use mediasoup_server::config::{LimitsConfig, ListenIp, RouterConfig, WebRtcConfig, WorkerConfig};
 use mediasoup_server::room::MAX_TRANSPORTS_PER_PEER;
 use mediasoup_server::server::MAX_SIGNALING_MESSAGE_SIZE;
+use mediasoup_server::token::{Claims, mint};
 use mediasoup_server::{Config, MediaSoupServer};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -51,8 +52,10 @@ fn test_config() -> Config {
             allow_unannounced: false,
         },
         auth_token: Some(TOKEN.to_string()),
+        signing_key: None,
         tls: None,
         limits: LimitsConfig::default(),
+        tap: None,
     }
 }
 
@@ -737,6 +740,85 @@ async fn authentication_is_required() {
         default_room.ok("getProducers", json!({})).await,
         json!({ "producers": [] })
     );
+}
+
+/// With `MEDIASOUP_SIGNING_KEY` set (ADR-006), identity comes from the signed
+/// per-user token. A player holding a valid token of their own can no longer
+/// claim another user's id and so cannot evict that user's connection.
+#[tokio::test]
+async fn per_user_tokens_stop_impersonation() {
+    const KEY: &str = "e2e-signing-key-e2e-signing-key-0123";
+    let mut config = test_config();
+    config.auth_token = None;
+    config.signing_key = Some(KEY.to_string());
+    let addr = serve(new_server(config).await).await;
+    let token_for = |user: &str, room: &str| {
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        mint(
+            KEY.as_bytes(),
+            &Claims {
+                sub: user.to_string(),
+                room: room.to_string(),
+                exp,
+            },
+        )
+    };
+
+    let mut victim = Client::connect(addr, "victim").await;
+    victim
+        .ok(
+            "authenticate",
+            json!({ "token": token_for("user-a", ROOM), "userId": "user-a", "roomId": ROOM }),
+        )
+        .await;
+
+    // user-b's own valid token, claiming user-a: refused.
+    let mut impostor = Client::connect(addr, "impostor").await;
+    let e = impostor
+        .err(
+            "authenticate",
+            json!({ "token": token_for("user-b", ROOM), "userId": "user-a", "roomId": ROOM }),
+        )
+        .await;
+    assert!(e.contains("Invalid authentication token"), "{e}");
+
+    // A token for another world: refused.
+    let mut wrong_room = Client::connect(addr, "wrong-room").await;
+    let e = wrong_room
+        .err(
+            "authenticate",
+            json!({ "token": token_for("user-b", "other-world"), "roomId": ROOM }),
+        )
+        .await;
+    assert!(e.contains("Invalid authentication token"), "{e}");
+
+    // A legacy shared secret: refused.
+    let mut legacy = Client::connect(addr, "legacy").await;
+    let e = legacy
+        .err(
+            "authenticate",
+            json!({ "token": TOKEN, "userId": "user-a", "roomId": ROOM }),
+        )
+        .await;
+    assert!(e.contains("Invalid authentication token"), "{e}");
+
+    // The victim was never evicted and still works.
+    assert_eq!(
+        victim.ok("getProducers", json!({})).await,
+        json!({ "producers": [] })
+    );
+
+    // user-b with its own token joins normally; omitting userId is fine.
+    let mut b = Client::connect(addr, "B").await;
+    b.ok(
+        "authenticate",
+        json!({ "token": token_for("user-b", ROOM), "roomId": ROOM }),
+    )
+    .await;
 }
 
 /// The server pings idle clients and drops ones that never answer, while a

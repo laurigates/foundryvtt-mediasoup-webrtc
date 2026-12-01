@@ -5,6 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { resetTokenBroker } from '../../src/auth/index';
+import { mintToken } from '../../src/auth/token';
 import { relayIceServers } from '../../src/client/MediaSoupAVClient';
 import { FakeSfu } from './helpers/fake-ws';
 import {
@@ -94,6 +96,148 @@ describe("core's Relay Server setting", () => {
     expect(await master.connect()).toBe(true);
     expect(client.transport.iceServers).toEqual([]);
     expect(handlers.slice(2).map((h) => h.iceServers ?? [])).toEqual([[], []]);
+  });
+});
+
+describe('per-user SFU tokens (ADR-006)', () => {
+  const KEY = '0123456789abcdef0123456789abcdef';
+  const authFrames = () => sfu.requests('authenticate');
+  const claims = (token: string) =>
+    JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'));
+
+  beforeEach(() => {
+    resetTokenBroker();
+    env.game.socket = { emit: vi.fn(), on: vi.fn(), off: vi.fn() };
+  });
+  afterEach(() => {
+    resetTokenBroker();
+    delete env.game.socket;
+  });
+
+  it('a GM holding the signing key connects with a token for its own user and world', async () => {
+    sfu = new FakeSfu({ token: null });
+    const { master } = av({ authToken: '' });
+    await env.settings.set('mediasoup-vtt', 'mediaSoupSigningKey', KEY);
+    expect(await master.connect()).toBe(true);
+
+    const token = authFrames().at(-1)?.token as string;
+    expect(token.startsWith('v1.')).toBe(true);
+    expect(claims(token)).toMatchObject({ sub: LOCAL_USER_ID, room: env.game.world.id });
+  });
+
+  /** Review finding: after a key rotation a player kept offering a refused token. */
+  it('drops a refused cached token, asks a GM for a new one and retries once', async () => {
+    const GOOD = 'token-from-the-gm';
+    sfu = new FakeSfu({ token: GOOD });
+    const stale = await mintToken('old-key-old-key-old-key-old-key!', {
+      sub: LOCAL_USER_ID,
+      room: env.game.world.id,
+      exp: Math.floor(Date.now() / 1000) + 7 * 86400,
+    });
+    const cacheKey = `mediasoup-vtt.token.${env.game.world.id}.${LOCAL_USER_ID}`;
+    localStorage.setItem(cacheKey, stale);
+    // A GM's browser answering over Foundry's relay (sender id attached).
+    const handlers: Array<(data: unknown, senderId: string) => void> = [];
+    env.game.socket = {
+      on: (_event: string, handler: (data: unknown, senderId: string) => void) =>
+        handlers.push(handler),
+      off: vi.fn(),
+      emit: (_event: string, data: { type: string; requestId: string }) => {
+        if (data.type !== 'tokenRequest') return;
+        queueMicrotask(() => {
+          for (const h of handlers) {
+            h({ type: 'tokenGrant', requestId: data.requestId, token: GOOD }, LOCAL_USER_ID);
+          }
+        });
+      },
+    };
+    try {
+      const { master } = av({ authToken: '' });
+      expect(await master.connect()).toBe(true);
+      expect(authFrames().map((f) => f.token)).toEqual([stale, GOOD]);
+      expect(localStorage.getItem(cacheKey)).toBe(GOOD);
+    } finally {
+      localStorage.removeItem(cacheKey);
+    }
+  });
+
+  it('a configured shared token still wins (legacy servers)', async () => {
+    const { master } = av();
+    await env.settings.set('mediasoup-vtt', 'mediaSoupSigningKey', KEY);
+    expect(await master.connect()).toBe(true);
+    expect(authFrames().at(-1)?.token).toBe(TOKEN);
+  });
+});
+
+describe('transcription consent (ADR-005)', () => {
+  const authFrames = () => sfu.requests('authenticate');
+
+  it('sends the player name and no consent by default', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    expect(authFrames().at(-1)).toMatchObject({ transcribe: false, userName: 'Alice' });
+  });
+
+  it('sends consent once the player ticks the setting, reconnecting to do so', async () => {
+    const { master, env } = av();
+    expect(await master.connect()).toBe(true);
+    await env.settings.set('mediasoup-vtt', 'transcriptionConsent', true);
+    expect(await master.connect()).toBe(true);
+    expect(authFrames().at(-1)).toMatchObject({ transcribe: true, userName: 'Alice' });
+  });
+});
+
+describe('nudges from Session Scribe', () => {
+  const chatCreate = () => env.foundry.documents.ChatMessage.create as Mock;
+
+  beforeEach(() => chatCreate().mockClear());
+
+  it('shows the nudge as a notification and whispers it to the local user only', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    sfu.lastSocket.receive({
+      type: 'nudge',
+      from: 'Lauri',
+      text: 'Wait, ask me first',
+      nudgeId: 3,
+    });
+    await until(() => chatCreate().mock.calls.length === 1);
+
+    expect(env.notifications.info).toHaveBeenCalledWith('MEDIASOUPVTT.Nudge.Notification', {
+      localize: true,
+      format: { from: 'Lauri', text: 'Wait, ask me first' },
+      escape: true,
+    });
+    expect(chatCreate()).toHaveBeenCalledWith({
+      content: '<p>Wait, ask me first</p>',
+      whisper: [LOCAL_USER_ID],
+      speaker: { alias: 'Lauri' },
+    });
+  });
+
+  it('escapes the nudge text in the chat message (it comes from a phone)', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    sfu.lastSocket.receive({
+      type: 'nudge',
+      from: 'Lauri',
+      text: '<img src=x onerror=alert(1)> & "go"',
+      nudgeId: 4,
+    });
+    await until(() => chatCreate().mock.calls.length === 1);
+
+    const [data] = chatCreate().mock.calls[0] as [{ content: string }];
+    expect(data.content).toBe('<p>&lt;img src=x onerror=alert(1)&gt; &amp; &quot;go&quot;</p>');
+    expect(data.content).not.toContain('<img');
+  });
+
+  it('a failed chat message is logged, not thrown', async () => {
+    const { master } = av();
+    expect(await master.connect()).toBe(true);
+    chatCreate().mockRejectedValueOnce(new Error('no permission'));
+    sfu.lastSocket.receive({ type: 'nudge', from: 'Lauri', text: 'Play it safe', nudgeId: 5 });
+    await flush();
+    expect(env.notifications.info).toHaveBeenCalledTimes(1);
   });
 });
 

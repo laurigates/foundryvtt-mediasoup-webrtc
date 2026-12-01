@@ -68,7 +68,7 @@ describe('template', () => {
 
   it('names its inputs after the fields the submit handler reads', () => {
     const names = [...template.matchAll(/name="([^"]+)"/g)].map((m) => m[1]).sort();
-    expect(names).toEqual(['authToken', 'serverUrl']);
+    expect(names).toEqual(['authToken', 'serverUrl', 'signingKey']);
   });
 
   it('only uses localization keys that exist in lang/en.json', () => {
@@ -128,6 +128,28 @@ describe('context and submit', () => {
     expect((dialog as any).closed).toBe(true);
     expect(env.notifications.info).toHaveBeenCalledWith(en.MEDIASOUPVTT.ConfigDialog.Saved);
     setSpy.mockRestore();
+  });
+
+  it("shows and saves the signing key only in a GM's own browser (ADR-006)", async () => {
+    await env.settings.set('mediasoup-vtt', 'mediaSoupSigningKey', 'stored-key');
+    expect((await new MediaSoupConfigDialog()._prepareContext({})).signingKey).toBe('stored-key');
+
+    await (new MediaSoupConfigDialog() as any).submit({ signingKey: `  ${'n'.repeat(32)}  ` });
+    expect(env.settings.get('mediasoup-vtt', 'mediaSoupSigningKey')).toBe('n'.repeat(32));
+
+    env.game.user.isGM = false;
+    expect((await new MediaSoupConfigDialog()._prepareContext({})).signingKey).toBe('');
+    await (new MediaSoupConfigDialog() as any).submit({ signingKey: 'player-key' });
+    expect(env.settings.get('mediasoup-vtt', 'mediaSoupSigningKey')).toBe('n'.repeat(32));
+  });
+
+  it('refuses a signing key the server would refuse (under 32 characters)', async () => {
+    await env.settings.set('mediasoup-vtt', 'mediaSoupSigningKey', 'k'.repeat(32));
+    await (new MediaSoupConfigDialog() as any).submit({ signingKey: 'short' });
+    expect(env.settings.get('mediasoup-vtt', 'mediaSoupSigningKey')).toBe('k'.repeat(32));
+    expect(env.notifications.warn).toHaveBeenCalledWith(
+      en.MEDIASOUPVTT.ConfigDialog.SigningKeyTooShort,
+    );
   });
 
   it('leaves settings alone when the inputs were disabled (not submitted)', async () => {

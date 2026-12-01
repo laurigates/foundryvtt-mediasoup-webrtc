@@ -11,6 +11,7 @@
 // mediasoup-client v3 has NO default export (only named/namespace exports:
 // Device, detectDevice, version, debug, types, ortc, …).
 import * as mediasoupClient from 'mediasoup-client';
+import { tokenBroker } from './auth/index.js';
 import { MediaSoupAVClient } from './client/MediaSoupAVClient.js';
 import { MODULE_TITLE } from './constants/index.js';
 import { registerSettings } from './ui/settings.js';
@@ -41,6 +42,8 @@ Hooks.once('init', () => {
 });
 
 Hooks.once('ready', () => {
+  // A GM holding the signing key answers players' token requests (ADR-006).
+  tokenBroker();
   const client = game.webrtc?.client;
   if (client instanceof MediaSoupAVClient) {
     log('MediaSoupAVClient is the active A/V client.', 'info');
