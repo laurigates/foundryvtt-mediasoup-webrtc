@@ -34,7 +34,8 @@
       "ServerUrlPattern": "Enter a WebSocket URL starting with ws:// or wss://",
       "GMOnly": "Only a Gamemaster can change the server settings.",
       "Save": "Save Changes",
-      "Saved": "MediaSoupVTT: configuration saved."
+      "Saved": "MediaSoupVTT: configuration saved.",
+      "SigningKeyTooShort": "MediaSoupVTT: the signing key must be at least 32 characters, like the server's MEDIASOUP_SIGNING_KEY. It was not saved."
     },
     "SettingsHelp": {
       "Title": "Quick Setup Guide",

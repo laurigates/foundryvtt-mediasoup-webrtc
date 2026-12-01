@@ -10,6 +10,9 @@ import {
   SETTING_MEDIASOUP_URL,
 } from '../constants/index.js';
 
+/** Matches `token::MIN_KEY_LEN` in the server: shorter keys are refused there. */
+const MIN_SIGNING_KEY_LENGTH = 32;
+
 export const CONFIG_DIALOG_TEMPLATE = `modules/${MODULE_ID}/templates/config-dialog.html`;
 
 /** The fields the dialog's form submits. */
@@ -123,7 +126,13 @@ export class MediaSoupConfigDialog extends HandlebarsAppV2 {
     }
     if (typeof data.signingKey === 'string' && game.user?.isGM === true) {
       const signingKey = data.signingKey.trim();
-      if (signingKey !== game.settings.get(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY)) {
+      if (signingKey && signingKey.length < MIN_SIGNING_KEY_LENGTH) {
+        // The server refuses a shorter MEDIASOUP_SIGNING_KEY at startup.
+        ui.notifications.warn(
+          game.i18n?.localize('MEDIASOUPVTT.ConfigDialog.SigningKeyTooShort') ??
+            'Signing key too short',
+        );
+      } else if (signingKey !== game.settings.get(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY)) {
         await game.settings.set(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY, signingKey);
       }
     }
