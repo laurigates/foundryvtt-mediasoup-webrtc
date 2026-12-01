@@ -541,16 +541,38 @@ impl RoomTap {
 
         // A closed producer closes its consumer; drop the stream so the
         // receiver gets `streamStop`.
+        //
+        // The removal never runs inside the callback: mediasoup calls it on
+        // its channel thread while holding its notification-handler lock, and
+        // dropping the last `Consumer` there drops its subscription, which
+        // takes that same lock and deadlocks the channel thread (every later
+        // worker request then hangs). It runs on the tokio runtime, or on a
+        // short-lived thread when there is none.
         let streams: Weak<DashMap<String, TapStream>> = Arc::downgrade(&self.streams);
         let closed_id = producer_id.clone();
+        let runtime = tokio::runtime::Handle::try_current().ok();
         consumer
             .on_producer_close(move || {
-                if let Some(streams) = streams.upgrade() {
-                    streams.remove(&closed_id);
+                let remove = move || {
+                    if let Some(streams) = streams.upgrade() {
+                        streams.remove(&closed_id);
+                    }
+                };
+                match runtime {
+                    Some(runtime) => {
+                        runtime.spawn(async move { remove() });
+                    }
+                    None => {
+                        std::thread::spawn(remove);
+                    }
                 }
             })
             .detach();
 
+        // A producer that closed while `consume` was in flight fired its
+        // close before the handler above existed; its consumer is already
+        // closed, so end the stream now.
+        let probe = consumer.clone();
         self.streams.insert(
             producer_id.clone(),
             TapStream {
@@ -560,6 +582,14 @@ impl RoomTap {
                 _rtp_handler: rtp_handler,
             },
         );
+        if probe.closed() {
+            drop(probe);
+            self.detach(&producer_id);
+            return Err(MediaSoupError::Consumer(format!(
+                "Producer {producer_id} closed while it was being tapped"
+            )));
+        }
+        drop(probe);
         info!(
             "Tapping producer {} of user {} in room {} as stream {}",
             producer_id, user_id, self.room_id, stream_id

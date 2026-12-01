@@ -1588,4 +1588,81 @@ mod tests {
         assert_eq!(packet[1] & 0x7f, info.payload_type);
         assert!(packet.ends_with(&payload), "payload not forwarded as-is");
     }
+
+    /// Unwrap a timeout, aborting the test binary on expiry. A deadlocked
+    /// mediasoup worker also blocks `WorkerManager`'s drop while a panic
+    /// unwinds, so a panic would hang with its message still captured.
+    /// Writing to `io::stderr()` directly bypasses libtest's capture.
+    fn or_abort<T>(result: std::result::Result<T, tokio::time::error::Elapsed>, what: &str) -> T {
+        result.unwrap_or_else(|_| {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "worker deadlock suspected: {what} did not happen within 5 s; aborting"
+            );
+            std::process::abort()
+        })
+    }
+
+    /// A producer closing while it is tapped ends the stream without wedging
+    /// the worker. The consumer used to be dropped inside mediasoup's
+    /// producer-close callback, which self-deadlocks mediasoup's channel
+    /// thread; every later request to the worker then hung (#194 follow-up).
+    #[tokio::test]
+    async fn closing_a_tapped_producer_keeps_the_worker_responsive() {
+        let (_manager, _worker, room, mut receivers) = tapped_room().await;
+        let (peer, _rx) = profile_peer("user-a", None, true);
+        room.add_peer(peer.clone());
+        let transport = room
+            .create_webrtc_transport(&peer.id, &loopback_listen())
+            .await
+            .expect("transport");
+        let producer = room
+            .create_producer(
+                &peer.id,
+                &transport.id().to_string(),
+                MediaKind::Audio,
+                opus_rtp_parameters(7777),
+                None,
+                false,
+            )
+            .await
+            .expect("produce");
+        let info = expect_start(&mut receivers);
+        let tap = room.tap.as_ref().expect("room has a tap");
+        assert_eq!(tap.stream_count(), 1);
+
+        // Close the producer behind the tap's back (not via close_producer,
+        // which detaches first), so the producer-close callback does the
+        // cleanup.
+        peer.producers.clear();
+        drop(producer);
+
+        let stop = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = receivers.control.try_recv() {
+                    break event;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let stop = or_abort(stop, "streamStop after the producer closed");
+        assert_eq!(
+            stop,
+            TapEvent::Stop {
+                stream_id: info.stream_id
+            }
+        );
+        assert_eq!(tap.stream_count(), 0);
+
+        // The worker still answers.
+        let second = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            room.create_webrtc_transport(&peer.id, &loopback_listen()),
+        )
+        .await;
+        let _second =
+            or_abort(second, "a worker request after the producer closed").expect("transport");
+    }
 }
