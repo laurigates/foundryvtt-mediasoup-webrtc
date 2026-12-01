@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.2.0...foundryvtt-mediasoup-webrtc-v1.3.0) (2026-12-01)
+
+
+### Features
+
+* signed per-user SFU tokens issued by a GM's browser ([#195](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/195)) ([b82e0a2](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/b82e0a28da82095d6a0c7f984abd743e315347d0))
+
+
+### Bug Fixes
+
+* **deps:** update all non-major dependencies ([#192](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/192)) ([24d7a16](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/24d7a160521782d586477c75f33c2ec7dd898c7f))
+* **server:** never drop a tap consumer on mediasoup's channel thread ([#197](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/197)) ([b903d7b](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/b903d7b67a852bf17baa7a697d60386d831ebfe9))
+
 ## [1.2.0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.1.4...foundryvtt-mediasoup-webrtc-v1.2.0) (2026-11-30)
 
 
