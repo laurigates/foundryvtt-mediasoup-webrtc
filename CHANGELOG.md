@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.0...foundryvtt-mediasoup-webrtc-v1.3.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **server:** apply Debian security updates in the runtime image ([#200](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/200)) ([5d1355f](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/5d1355f1e6d0249619abb35a6577607258602d7a))
+
 ## [1.3.0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.2.0...foundryvtt-mediasoup-webrtc-v1.3.0) (2026-12-01)
 
 
