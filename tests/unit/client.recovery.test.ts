@@ -184,4 +184,31 @@ describe('reconnect after a signaling loss', () => {
     await flush(80);
     expect(sfu.sockets).toHaveLength(2);
   });
+
+  /** Review finding: an expired per-user token ended the backoff loop for good. */
+  it('asks once for a new token when a reconnect is refused, then reconnects with it', async () => {
+    const { core, socket } = await connected();
+    // The token held since connect is no longer accepted (it expired).
+    core.authToken = 'expired-token';
+    const refresh = vi.fn(async () => TOKEN);
+    core.refreshAuthToken = refresh;
+    socket.serverClose(1006);
+    await until(() => core.state === 'connected' && sfu.sockets.length === 3, 2000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(sfu.requests('authenticate').map((f) => f.token)).toEqual([
+      TOKEN,
+      'expired-token',
+      TOKEN,
+    ]);
+  });
+
+  it('gives up when the new token is refused too', async () => {
+    const { core, socket } = await connected();
+    sfu.override({ type: 'authenticate', error: 'Invalid authentication token', times: 100 });
+    const refresh = vi.fn(async () => 'still-refused');
+    core.refreshAuthToken = refresh;
+    socket.serverClose(1006);
+    await until(() => core.state === 'failed', 2000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
 });

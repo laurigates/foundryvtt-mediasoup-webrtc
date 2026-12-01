@@ -45,7 +45,7 @@ export interface TokenBrokerDeps {
   isGM: (userId: string) => boolean;
   /** The signing key held by this browser, or '' (players, or a GM without it). */
   signingKey: () => string;
-  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined;
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined;
   /** Milliseconds since the epoch. */
   now: () => number;
   timeoutMs?: number;
@@ -79,6 +79,7 @@ function newRequestId(): string {
 export class TokenBroker {
   readonly #deps: TokenBrokerDeps;
   readonly #pending = new Map<string, (token: string) => void>();
+  #minted: { key: string; token: string; exp: number } | undefined;
 
   constructor(deps: TokenBrokerDeps) {
     this.#deps = deps;
@@ -97,7 +98,7 @@ export class TokenBroker {
    */
   async getToken(): Promise<string | undefined> {
     const key = this.#deps.signingKey();
-    if (key) return this.#mint(key, this.#deps.selfId());
+    if (key) return this.#ownToken(key);
 
     const nowS = this.#deps.now() / 1000;
     const cached = this.#readCache();
@@ -113,6 +114,37 @@ export class TokenBroker {
     }
     if (cached && cachedExp !== undefined && cachedExp > nowS + MIN_REMAINING_S) return cached;
     return undefined;
+  }
+
+  /**
+   * Forget the current token (the SFU refused it: a rotated or corrected key)
+   * and get a new one: re-minted here, or asked of a GM. Undefined when no GM
+   * with the key answers; the refused token is not offered again.
+   */
+  async refresh(): Promise<string | undefined> {
+    this.#minted = undefined;
+    this.#removeCache();
+    const key = this.#deps.signingKey();
+    if (key) return this.#ownToken(key);
+    const fresh = await this.#request();
+    if (fresh) this.#writeCache(fresh);
+    return fresh;
+  }
+
+  /**
+   * This browser's own token, reused while fresh so that repeated connects
+   * send the same string (the AVClient treats a new token as a parameter
+   * change and reconnects).
+   */
+  async #ownToken(key: string): Promise<string> {
+    const nowS = this.#deps.now() / 1000;
+    const minted = this.#minted;
+    if (minted && minted.key === key && minted.exp > nowS + TOKEN_REFRESH_MARGIN_S) {
+      return minted.token;
+    }
+    const token = await this.#mint(key, this.#deps.selfId());
+    this.#minted = { key, token, exp: tokenExpiry(token) ?? 0 };
+    return token;
   }
 
   #mint(key: string, userId: string): Promise<string> {
@@ -165,6 +197,14 @@ export class TokenBroker {
       return this.#deps.storage?.getItem(this.#cacheKey) ?? null;
     } catch {
       return null;
+    }
+  }
+
+  #removeCache(): void {
+    try {
+      this.#deps.storage?.removeItem(this.#cacheKey);
+    } catch {
+      // Blocked storage: nothing was kept.
     }
   }
 

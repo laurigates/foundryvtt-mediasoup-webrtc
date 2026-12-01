@@ -24,6 +24,7 @@ import {
 import { tokenBroker } from '../auth/index.js';
 import { log } from '../utils/logger.js';
 import {
+  AuthenticationError,
   type LocalTrackEnded,
   MediaSoupVTTClient,
   type NudgeReceived,
@@ -50,19 +51,40 @@ const DOCK_DISPLAY_PATHS = new Set([
 const VIDEO_IDEAL_WIDTH = 640;
 const VIDEO_IDEAL_HEIGHT = 480;
 
+/** The token to send in `authenticate`, and whether the broker issued it. */
+interface ResolvedToken {
+  token: string;
+  /** A per-user token (ADR-006): one the SFU refuses can be replaced. */
+  perUser: boolean;
+}
+
 /**
  * The token to send in `authenticate`. A non-empty shared token (the legacy
  * world setting) wins; otherwise a signed per-user token from the broker
  * (ADR-006), or '' when none could be had and the server will refuse us.
  */
-async function resolveAuthToken(): Promise<string> {
+async function resolveAuthToken(): Promise<ResolvedToken> {
   const shared = String(game.settings.get(MODULE_ID, SETTING_MEDIASOUP_AUTH_TOKEN) ?? '');
-  if (shared) return shared;
+  if (shared) return { token: shared, perUser: false };
   try {
-    return (await tokenBroker()?.getToken()) ?? '';
+    return { token: (await tokenBroker()?.getToken()) ?? '', perUser: true };
   } catch (error) {
     log(`Could not get a per-user SFU token: ${errorMessage(error)}`, 'warn');
-    return '';
+    return { token: '', perUser: true };
+  }
+}
+
+/**
+ * A replacement for a per-user token the SFU refused (a rotated or corrected
+ * signing key), or undefined when none differs from it.
+ */
+async function replaceRefusedToken(refused: string): Promise<string | undefined> {
+  try {
+    const fresh = await tokenBroker()?.refresh();
+    return fresh && fresh !== refused ? fresh : undefined;
+  } catch (error) {
+    log(`Could not refresh the per-user SFU token: ${errorMessage(error)}`, 'warn');
+    return undefined;
   }
 }
 
@@ -278,7 +300,7 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
     }
 
     const tokenGeneration = this.#connectGeneration;
-    const authToken = await resolveAuthToken();
+    const { token: authToken, perUser } = await resolveAuthToken();
     // A disconnect while the token was being fetched supersedes this connect.
     if (tokenGeneration !== this.#connectGeneration) return false;
     const params = {
@@ -307,9 +329,23 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
     }
     transport.configure(params);
 
+    // The backoff loop asks for a new per-user token before giving up on a
+    // refused one (an expired token, or a key rotated mid-session).
+    transport.refreshAuthToken = perUser ? () => replaceRefusedToken(transport.authToken) : null;
+
     const generation = this.#connectGeneration;
     try {
-      await transport.connect();
+      try {
+        await transport.connect();
+      } catch (error) {
+        // A refused per-user token is dropped and replaced once.
+        if (!(error instanceof AuthenticationError) || !perUser) throw error;
+        const fresh = await replaceRefusedToken(authToken);
+        if (!fresh || generation !== this.#connectGeneration) throw error;
+        log('The MediaSoup server refused the per-user token; retrying with a new one.', 'info');
+        transport.configure({ authToken: fresh });
+        await transport.connect();
+      }
     } catch (error) {
       // Superseded by a disconnect (AVMaster disconnects before it connects
       // again); the newer connect reports its own outcome.

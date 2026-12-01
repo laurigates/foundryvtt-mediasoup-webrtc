@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { resetTokenBroker } from '../../src/auth/index';
+import { mintToken } from '../../src/auth/token';
 import { relayIceServers } from '../../src/client/MediaSoupAVClient';
 import { FakeSfu } from './helpers/fake-ws';
 import {
@@ -122,6 +123,42 @@ describe('per-user SFU tokens (ADR-006)', () => {
     const token = authFrames().at(-1)?.token as string;
     expect(token.startsWith('v1.')).toBe(true);
     expect(claims(token)).toMatchObject({ sub: LOCAL_USER_ID, room: env.game.world.id });
+  });
+
+  /** Review finding: after a key rotation a player kept offering a refused token. */
+  it('drops a refused cached token, asks a GM for a new one and retries once', async () => {
+    const GOOD = 'token-from-the-gm';
+    sfu = new FakeSfu({ token: GOOD });
+    const stale = await mintToken('old-key-old-key-old-key-old-key!', {
+      sub: LOCAL_USER_ID,
+      room: env.game.world.id,
+      exp: Math.floor(Date.now() / 1000) + 7 * 86400,
+    });
+    const cacheKey = `mediasoup-vtt.token.${env.game.world.id}.${LOCAL_USER_ID}`;
+    localStorage.setItem(cacheKey, stale);
+    // A GM's browser answering over Foundry's relay (sender id attached).
+    const handlers: Array<(data: unknown, senderId: string) => void> = [];
+    env.game.socket = {
+      on: (_event: string, handler: (data: unknown, senderId: string) => void) =>
+        handlers.push(handler),
+      off: vi.fn(),
+      emit: (_event: string, data: { type: string; requestId: string }) => {
+        if (data.type !== 'tokenRequest') return;
+        queueMicrotask(() => {
+          for (const h of handlers) {
+            h({ type: 'tokenGrant', requestId: data.requestId, token: GOOD }, LOCAL_USER_ID);
+          }
+        });
+      },
+    };
+    try {
+      const { master } = av({ authToken: '' });
+      expect(await master.connect()).toBe(true);
+      expect(authFrames().map((f) => f.token)).toEqual([stale, GOOD]);
+      expect(localStorage.getItem(cacheKey)).toBe(GOOD);
+    } finally {
+      localStorage.removeItem(cacheKey);
+    }
   });
 
   it('a configured shared token still wins (legacy servers)', async () => {

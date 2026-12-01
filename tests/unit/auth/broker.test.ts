@@ -52,12 +52,15 @@ class Relay {
 
 const GMS = new Set(['gm']);
 
-function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> & { data: Map<string, string> } {
+function memoryStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+  data: Map<string, string>;
+} {
   const data = new Map<string, string>();
   return {
     data,
     getItem: (k) => data.get(k) ?? null,
     setItem: (k, v) => void data.set(k, v),
+    removeItem: (k) => void data.delete(k),
   };
 }
 
@@ -205,5 +208,51 @@ describe('TokenBroker', () => {
     const unlisten = gm.listen();
     unlisten();
     await expect(broker(relay, 'player').getToken()).resolves.toBeUndefined();
+  });
+
+  /** Review finding: a GM's per-connect mint changed the token every time. */
+  it('reuses its own minted token while it is fresh, and re-mints for a new key', async () => {
+    const relay = new Relay();
+    let now = NOW_MS;
+    let key = KEY;
+    const gm = broker(relay, 'gm', { now: () => now, signingKey: () => key });
+    const first = await gm.getToken();
+    now += 60_000;
+    await expect(gm.getToken()).resolves.toBe(first);
+
+    key = 'another-key-another-key-another!!';
+    const rotated = await gm.getToken();
+    expect(rotated).not.toBe(first);
+    expect(rotated?.split('.')[2]).not.toBe(first?.split('.')[2]);
+  });
+
+  /** Review finding: a token the SFU refused stayed cached for days. */
+  it('refresh() drops a refused cached token and asks a GM again', async () => {
+    const relay = new Relay();
+    broker(relay, 'gm');
+    const storage = memoryStorage();
+    const stale = await mintToken('old-key-old-key-old-key-old-key!', {
+      sub: 'player',
+      room: WORLD,
+      exp: NOW_S + TOKEN_TTL_S,
+    });
+    storage.setItem(`mediasoup-vtt.token.${WORLD}.player`, stale);
+    const player = broker(relay, 'player', { storage });
+    await expect(player.getToken()).resolves.toBe(stale);
+
+    const fresh = await player.refresh();
+    expect(fresh).not.toBe(stale);
+    expect((await claimsOf(fresh)).sub).toBe('player');
+    expect(storage.data.get(`mediasoup-vtt.token.${WORLD}.player`)).toBe(fresh);
+  });
+
+  it('refresh() with no GM online forgets the refused token', async () => {
+    const relay = new Relay();
+    const storage = memoryStorage();
+    const stale = await mintToken(KEY, { sub: 'player', room: WORLD, exp: NOW_S + TOKEN_TTL_S });
+    storage.setItem(`mediasoup-vtt.token.${WORLD}.player`, stale);
+    const player = broker(relay, 'player', { storage });
+    await expect(player.refresh()).resolves.toBeUndefined();
+    await expect(player.getToken()).resolves.toBeUndefined();
   });
 });
