@@ -47,15 +47,19 @@ port range for media (default 10000-10100) reachable from every player.
 
 ```sh
 cd server
-cp .env.example .env    # set MEDIASOUP_ANNOUNCED_IP and MEDIASOUP_AUTH_TOKEN
+cp .env.example .env    # set MEDIASOUP_ANNOUNCED_IP and MEDIASOUP_SIGNING_KEY
 cargo run --release     # or: docker compose up -d
 ```
 
 - `MEDIASOUP_ANNOUNCED_IP` is required when the listen IP is `0.0.0.0` (the
   default): it is the address browsers send media to. Without it the server
   refuses to start, unless `MEDIASOUP_ALLOW_UNANNOUNCED=1` is set.
-- `MEDIASOUP_AUTH_TOKEN` is the shared secret the module must present. When
-  it is unset the server accepts anyone and logs a warning.
+- `MEDIASOUP_SIGNING_KEY` (at least 32 bytes, e.g. `openssl rand -hex 32`)
+  makes the server accept only per-user tokens, so no player can connect as
+  another ([ADR-006](docs/blueprint/adrs/ADR-006-signed-per-user-tokens.md)).
+  The older `MEDIASOUP_AUTH_TOKEN` shared secret still works but does not
+  tell users apart. With neither set the server accepts anyone and logs a
+  warning.
 - For `wss://`, set `MEDIASOUP_TLS_CERT` and `MEDIASOUP_TLS_KEY`, or put the
   server behind a reverse proxy that terminates TLS.
 
@@ -104,15 +108,22 @@ cp -r dist/. /path/to/foundrydata/Data/modules/mediasoup-vtt/
 | Setting | Key | Scope | Notes |
 |---------|-----|-------|-------|
 | MediaSoup Server WebSocket URL | `mediaSoupServerUrl` | world | `ws://` or `wss://`. Changing it reconnects every connected user. |
-| MediaSoup Server Auth Token | `mediaSoupAuthToken` | world | The server's `MEDIASOUP_AUTH_TOKEN`. Changing it reconnects every connected user. |
+| MediaSoup Server Auth Token | `mediaSoupAuthToken` | world | Legacy: the server's `MEDIASOUP_AUTH_TOKEN`. A non-empty value is sent instead of a per-user token. Changing it reconnects every connected user. |
+| Per-user Token Signing Key | `mediaSoupSigningKey` | client | GM only, set in the configuration dialog: the server's `MEDIASOUP_SIGNING_KEY`. Kept in that browser only. |
 | MediaSoupVTT Debug Logging | `debugLogging` | client | Verbose console logging. |
 | Allow session transcription | `transcriptionConsent` | client | Off by default. Each player opts in for themselves; the server's audio tap ([ADR-005](docs/blueprint/adrs/ADR-005-audio-tap-for-session-transcription.md)) only forwards consenting players' microphones. Changing it reconnects that player. |
 
-The configuration menu (GM only) edits the URL and token in one dialog. The
-module's section on the Settings page shows the connection status.
+The configuration menu (GM only) edits the URL, the token and the signing
+key in one dialog. The module's section on the Settings page shows the
+connection status.
 
-The token is a world setting, so every user in the world can read it. It
-keeps strangers off the server; it does not separate users of the same world.
+The shared token is a world setting, so every user in the world can read it,
+and anyone holding it can connect as any user. The signing key fixes that: a
+GM's browser that holds it signs a token for each player's own user, sent to
+that player alone, and the player keeps it for seven days. To switch: set
+`MEDIASOUP_SIGNING_KEY` on the server and unset `MEDIASOUP_AUTH_TOKEN`, enter
+the same key in the dialog as a GM, and clear the shared token there. Each
+player then needs a GM with the key online once before joining A/V.
 
 ## Troubleshooting
 

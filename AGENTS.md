@@ -16,6 +16,7 @@ TypeScript + bun + biome. Two parts:
 | `src/mediasoup-vtt.ts` | ESM entry (`esmodules`). Sets `CONFIG.WebRTC.clientClass` at import time, registers settings in `init`. Built to `dist/mediasoup-vtt.mjs` by Vite. |
 | `src/client/MediaSoupAVClient.ts` | The Foundry AVClient (`extends foundry.av.AVClient`). Maps AVMaster / AVSettings / CameraViews onto the transport core. |
 | `src/client/MediaSoupVTTClient.ts` | DOM-free transport core — WebSocket signaling, device, transports, producers/consumers, reconnect, ICE restart. Emits events. Talks to `server/`. |
+| `src/auth/*.ts` | Per-user SFU tokens (ADR-006): the minter (byte-identical to `server/src/token.rs`) and the broker that has a GM's browser issue them over the module socket. |
 | `src/ui/*.ts` | Settings registration, the AppV2 config dialog, the `renderSettingsConfig` help block, injected styles. |
 | `src/constants/index.ts` | `MODULE_ID` / settings keys / signaling message types — single source. |
 | `src/foundry-shims.d.ts` | Loose ambient types for Foundry globals. Keep `tsc` green; verify the real API before trusting a shape. |
@@ -23,9 +24,12 @@ TypeScript + bun + biome. Two parts:
 | `tests/` | Unit and e2e tiers — see `tests/README.md`. |
 | `server/` | The Rust SFU (see `server/README.md`). |
 
-The module registers exactly four settings — `debugLogging` and
-`transcriptionConsent` (client), `mediaSoupServerUrl` and `mediaSoupAuthToken`
-(world) — plus the restricted `configDialog` menu. `transcriptionConsent` is
+The module registers exactly five settings — `debugLogging`,
+`transcriptionConsent` and `mediaSoupSigningKey` (client), `mediaSoupServerUrl`
+and `mediaSoupAuthToken` (world) — plus the restricted `configDialog` menu.
+`mediaSoupSigningKey` signs per-user SFU tokens (ADR-006); it must stay a
+client setting with `config: false`, edited only in the GM-restricted dialog,
+because a world setting reaches every player. `transcriptionConsent` is
 each player's own opt-in to the server's audio tap (ADR-005); keep it a client
 setting, off by default, so nobody can consent for someone else. Devices, mute, voice mode and push-to-talk belong to core
 AVSettings; do not add module settings for them.

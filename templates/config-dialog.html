@@ -22,6 +22,17 @@
       <p class="hint">{{localize "MEDIASOUPVTT.Settings.AuthToken.Hint"}}</p>
     </div>
 
+    {{#if canEdit}}
+    <div class="form-group">
+      <label for="{{rootId}}-signingKey">{{localize "MEDIASOUPVTT.Settings.SigningKey.Name"}}</label>
+      <div class="form-fields">
+        <input type="password" id="{{rootId}}-signingKey" name="signingKey" value="{{signingKey}}"
+               autocomplete="off">
+      </div>
+      <p class="hint">{{localize "MEDIASOUPVTT.Settings.SigningKey.Hint"}}</p>
+    </div>
+    {{/if}}
+
     {{#unless canEdit}}
     <p class="hint mediasoup-gm-only">{{localize "MEDIASOUPVTT.ConfigDialog.GMOnly"}}</p>
     {{/unless}}

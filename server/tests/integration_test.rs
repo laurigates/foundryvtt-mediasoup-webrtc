@@ -28,6 +28,7 @@ async fn test_server_startup() {
             allow_unannounced: false,
         },
         auth_token: None,
+        signing_key: None,
         tls: None,
         limits: Default::default(),
         tap: None,

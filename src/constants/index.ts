@@ -6,10 +6,16 @@ export const MODULE_ID = 'mediasoup-vtt';
 export const MODULE_TITLE = 'MediaSoupVTT';
 export const LOG_PREFIX = `${MODULE_TITLE} |`;
 
-// Settings keys (the module registers only these four)
+// Settings keys (the module registers only these five)
 export const SETTING_MEDIASOUP_URL = 'mediaSoupServerUrl';
 export const SETTING_MEDIASOUP_AUTH_TOKEN = 'mediaSoupAuthToken';
 export const SETTING_DEBUG_LOGGING = 'debugLogging';
+/**
+ * Client setting, edited only through the GM-restricted config dialog: the key
+ * that signs per-user SFU tokens (ADR-006). Kept in this browser only, never in
+ * a world setting, so players never receive it.
+ */
+export const SETTING_MEDIASOUP_SIGNING_KEY = 'mediaSoupSigningKey';
 /** Client setting: this player agrees to session transcription (ADR-005). */
 export const SETTING_TRANSCRIPTION_CONSENT = 'transcriptionConsent';
 

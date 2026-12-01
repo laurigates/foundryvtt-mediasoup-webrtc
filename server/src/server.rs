@@ -162,6 +162,14 @@ async fn send_frame(
         .map_err(MediaSoupError::from)
 }
 
+/// Seconds since the Unix epoch, for token expiry checks.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Length-checked, constant-time byte comparison (avoids early-exit timing
 /// leaks on the shared secret).
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -350,10 +358,17 @@ impl MediaSoupServer {
             }
         };
 
-        if self.config.auth_token.is_none() {
+        if self.config.signing_key.is_some() {
+            info!("Per-user tokens required (MEDIASOUP_SIGNING_KEY is set)");
+        } else if self.config.auth_token.is_some() {
             warn!(
-                "MEDIASOUP_AUTH_TOKEN is not set: the server is UNAUTHENTICATED. \
-                 Set a shared secret before exposing it to a network."
+                "Using the shared MEDIASOUP_AUTH_TOKEN: any holder can connect as any \
+                 user. Set MEDIASOUP_SIGNING_KEY for per-user tokens (ADR-006)."
+            );
+        } else {
+            warn!(
+                "Neither MEDIASOUP_SIGNING_KEY nor MEDIASOUP_AUTH_TOKEN is set: the server \
+                 is UNAUTHENTICATED. Set MEDIASOUP_SIGNING_KEY before exposing it to a network."
             );
         }
 
@@ -633,10 +648,10 @@ impl MediaSoupServer {
     /// `authenticate` request carrying the shared `token` (when one is
     /// configured), `userId` and `roomId`. Returns the authenticated identity.
     ///
-    /// This is a deployment-level shared-secret gate (#118). True per-user
-    /// FoundryVTT session validation needs a Foundry-side relay to mint signed
-    /// per-user tokens; that is tracked as a follow-up. Once such a relay exists,
-    /// only `verify_token` below needs to change.
+    /// With `MEDIASOUP_SIGNING_KEY` set, `token` must be a signed per-user
+    /// token (ADR-006) and the peer's identity is the user it names. Otherwise
+    /// the legacy shared token (#118) gates the connection and the identity is
+    /// whatever `userId` the client claims.
     async fn authenticate<S: IoStream>(
         &self,
         ws_receiver: &mut SplitStream<WebSocketStream<S>>,
@@ -684,11 +699,12 @@ impl MediaSoupServer {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
 
-            let checked = self
-                .verify_token(provided)
-                .and_then(|()| room_id_from_auth(&message));
-            let room_id = match checked {
-                Ok(room_id) => room_id,
+            let checked = room_id_from_auth(&message).and_then(|room_id| {
+                let user_id = self.identify(provided, message.user_id.as_deref(), &room_id)?;
+                Ok((room_id, user_id))
+            });
+            let (room_id, user_id) = match checked {
+                Ok(ok) => ok,
                 Err(e) => {
                     if let Some(request_id) = message.request_id.clone() {
                         send_frame(ws_sender, OutgoingMessage::error(request_id, e.to_string()))
@@ -698,16 +714,6 @@ impl MediaSoupServer {
                 }
             };
 
-            // Identity is the client-supplied FoundryVTT user id; fall back to a
-            // random id if absent so peers remain distinguishable. It is NOT
-            // authenticated: anyone holding the shared token can claim any
-            // user id, and so (see `Room::join_peer`) replace that user's
-            // connection. Per-user tokens are the fix (see above).
-            let user_id = message
-                .user_id
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let session_id = session_id_from_auth(&message);
             let user_name = user_name_from_auth(&message);
             let transcribe = transcribe_from_auth(&message);
@@ -736,21 +742,42 @@ impl MediaSoupServer {
         ))
     }
 
-    /// Validate a client-provided token against the configured shared secret
-    /// using a length-checked, constant-time comparison.
-    fn verify_token(&self, provided: &str) -> Result<()> {
-        match &self.config.auth_token {
-            None => Ok(()), // unauthenticated mode (warned at startup)
-            Some(expected) => {
-                if constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
-                    Ok(())
-                } else {
-                    Err(MediaSoupError::InvalidRequest(
-                        "Invalid authentication token".to_string(),
-                    ))
-                }
-            }
+    /// The FoundryVTT user id this connection may act as.
+    ///
+    /// Signed mode: the user named by a valid per-user token for `room_id`.
+    /// Legacy mode: the client-supplied id after the shared-token check, or a
+    /// random id if absent so peers remain distinguishable. That id is NOT
+    /// authenticated: anyone holding the shared token can claim any user id,
+    /// and so (see `Room::join_peer`) replace that user's connection.
+    fn identify(
+        &self,
+        provided: &str,
+        claimed_user: Option<&str>,
+        room_id: &str,
+    ) -> Result<String> {
+        let invalid = || MediaSoupError::InvalidRequest("Invalid authentication token".to_string());
+        if let Some(key) = &self.config.signing_key {
+            return crate::token::authorize(
+                key.as_bytes(),
+                provided,
+                claimed_user,
+                room_id,
+                unix_now(),
+            )
+            .map_err(|e| {
+                warn!("Rejected per-user token for room {room_id}: {e}");
+                invalid()
+            });
         }
+        if let Some(expected) = &self.config.auth_token
+            && !constant_time_eq(expected.as_bytes(), provided.as_bytes())
+        {
+            return Err(invalid());
+        }
+        Ok(claimed_user
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string()))
     }
 
     /// Handle incoming WebSocket messages until the client closes, the socket

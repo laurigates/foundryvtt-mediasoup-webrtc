@@ -10,3 +10,4 @@
 | ADR-003 | ADR  | Vite + TypeScript Build System     | accepted   | 2026-07-01 |
 | ADR-004 | ADR  | Integrate as a Foundry AVClient    | accepted   | 2026-09-30 |
 | ADR-005 | ADR  | Audio tap for session transcription | accepted  | 2026-11-30 |
+| ADR-006 | ADR  | Signed per-user tokens issued by a GM's browser | accepted | 2026-11-30 |

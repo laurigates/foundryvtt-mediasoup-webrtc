@@ -318,6 +318,12 @@ export function computeBackoffDelay(
 export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
   serverUrl: string;
   authToken: string;
+  /**
+   * Asked for a new token when the backoff loop's authenticate is refused (an
+   * expired per-user token, ADR-006). A token it returns is tried before the
+   * loop gives up; null or undefined gives up at once.
+   */
+  refreshAuthToken: (() => Promise<string | undefined>) | null = null;
   userId: string;
   roomId: string | undefined;
   iceServers: RTCIceServer[];
@@ -845,11 +851,34 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     } catch (error) {
       if (!this.#reconnecting || superseded()) return;
       const reason = errorMessage(error);
+      if (error instanceof AuthenticationError && this.#lastCloseCode !== CLOSE_CODE_REPLACED) {
+        const fresh = await this.#tryRefreshAuthToken(loop);
+        if (!this.#reconnecting || superseded()) return;
+        if (fresh) {
+          this.authToken = fresh;
+          this.#scheduleReconnect(reason);
+          return;
+        }
+      }
       if (error instanceof AuthenticationError || this.#lastCloseCode === CLOSE_CODE_REPLACED) {
         this.#giveUpReconnect(reason);
         return;
       }
       this.#scheduleReconnect(reason);
+    }
+  }
+
+  /** One token refresh per reconnect loop, so a refused key cannot spin. */
+  #refreshedInLoop = -1;
+
+  async #tryRefreshAuthToken(loop: number): Promise<string | undefined> {
+    if (!this.refreshAuthToken || this.#refreshedInLoop === loop) return undefined;
+    this.#refreshedInLoop = loop;
+    try {
+      return await this.refreshAuthToken();
+    } catch (error) {
+      log(`Could not refresh the auth token: ${errorMessage(error)}`, 'warn');
+      return undefined;
     }
   }
 

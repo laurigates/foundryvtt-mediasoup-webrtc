@@ -19,9 +19,10 @@ use uuid::Uuid;
 /// should treat it as "do not auto-reconnect", or two tabs of one user would
 /// keep evicting each other.
 ///
-/// The user id is client-supplied and not authenticated beyond the shared
-/// token, so anyone holding the token can replace any user's connection (a
-/// denial of service against, say, the GM) until per-user tokens exist.
+/// With `MEDIASOUP_SIGNING_KEY` the user id comes from a signed per-user token
+/// (ADR-006), so only that user can replace their own connection. In legacy
+/// shared-token mode the id is client-supplied, and anyone holding the token
+/// can replace any user's connection.
 pub const CLOSE_CODE_REPLACED: u16 = 4001;
 
 /// Most WebRTC transports one peer may hold. The module opens two (send and

@@ -6,8 +6,12 @@
 import {
   MODULE_ID,
   SETTING_MEDIASOUP_AUTH_TOKEN,
+  SETTING_MEDIASOUP_SIGNING_KEY,
   SETTING_MEDIASOUP_URL,
 } from '../constants/index.js';
+
+/** Matches `token::MIN_KEY_LEN` in the server: shorter keys are refused there. */
+const MIN_SIGNING_KEY_LENGTH = 32;
 
 export const CONFIG_DIALOG_TEMPLATE = `modules/${MODULE_ID}/templates/config-dialog.html`;
 
@@ -15,6 +19,7 @@ export const CONFIG_DIALOG_TEMPLATE = `modules/${MODULE_ID}/templates/config-dia
 export interface ConfigDialogFormData {
   serverUrl?: string;
   authToken?: string;
+  signingKey?: string;
 }
 
 /** Minimal shape of the FormDataExtended passed to an AppV2 form handler. */
@@ -78,6 +83,10 @@ export class MediaSoupConfigDialog extends HandlebarsAppV2 {
       rootId: this.id,
       serverUrl: (game.settings.get(MODULE_ID, SETTING_MEDIASOUP_URL) as string) || '',
       authToken: (game.settings.get(MODULE_ID, SETTING_MEDIASOUP_AUTH_TOKEN) as string) || '',
+      // Only a GM's own browser ever shows or stores the signing key.
+      signingKey: canEdit
+        ? (game.settings.get(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY) as string) || ''
+        : '',
       canEdit,
       // World settings: only a GM can save them.
       buttons: canEdit
@@ -113,6 +122,18 @@ export class MediaSoupConfigDialog extends HandlebarsAppV2 {
     if (typeof data.authToken === 'string') {
       if (data.authToken !== game.settings.get(MODULE_ID, SETTING_MEDIASOUP_AUTH_TOKEN)) {
         await game.settings.set(MODULE_ID, SETTING_MEDIASOUP_AUTH_TOKEN, data.authToken);
+      }
+    }
+    if (typeof data.signingKey === 'string' && game.user?.isGM === true) {
+      const signingKey = data.signingKey.trim();
+      if (signingKey && signingKey.length < MIN_SIGNING_KEY_LENGTH) {
+        // The server refuses a shorter MEDIASOUP_SIGNING_KEY at startup.
+        ui.notifications.warn(
+          game.i18n?.localize('MEDIASOUPVTT.ConfigDialog.SigningKeyTooShort') ??
+            'Signing key too short',
+        );
+      } else if (signingKey !== game.settings.get(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY)) {
+        await game.settings.set(MODULE_ID, SETTING_MEDIASOUP_SIGNING_KEY, signingKey);
       }
     }
     ui.notifications.info(game.i18n?.localize('MEDIASOUPVTT.ConfigDialog.Saved') ?? 'Saved');

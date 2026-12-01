@@ -93,6 +93,7 @@ test('the module settings, menu and Settings-page hook are registered', async ({
     { key: 'debugLogging', scope: 'client', config: true, type: 'Boolean' },
     { key: 'mediaSoupAuthToken', scope: 'world', config: true, type: 'String' },
     { key: 'mediaSoupServerUrl', scope: 'world', config: true, type: 'String' },
+    { key: 'mediaSoupSigningKey', scope: 'client', config: false, type: 'String' },
     { key: 'transcriptionConsent', scope: 'client', config: true, type: 'Boolean' },
   ]);
   expect(registered.menus).toEqual([
