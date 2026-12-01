@@ -27,6 +27,8 @@ jobs:
   rust:
     name: fmt, clippy & test
     runs-on: ubuntu-latest
+    # A hung test otherwise holds the job until GitHub's 6-hour limit.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
       # rustup installs the toolchain and components pinned in
