@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.1...foundryvtt-mediasoup-webrtc-v1.3.2) (2026-12-03)
+
+
+### Miscellaneous
+
+* **deps:** lock file maintenance ([#202](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/202)) ([8319cb0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/8319cb09c2c4070eecd895d48a263e0f1bbe3a07))
+
 ## [1.3.1](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.0...foundryvtt-mediasoup-webrtc-v1.3.1) (2026-12-01)
 
 
