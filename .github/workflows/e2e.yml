@@ -45,7 +45,7 @@ jobs:
       # Playwright runs under `node` (its bin's shebang); pin the version the
       # suite is validated on (global WebSocket, import.meta.dirname).
       - name: Set up Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.23.5
       - name: Set up Bun
