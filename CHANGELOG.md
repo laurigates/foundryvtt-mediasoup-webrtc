@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.6](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.5...foundryvtt-mediasoup-webrtc-v1.3.6) (2026-12-20)
+
+
+### Miscellaneous
+
+* **deps:** update dependency @playwright/test to v1.66.0 ([#216](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/216)) ([c6cfc5f](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/c6cfc5fb26b0bf393345ccf2132826621217cbd5))
+
 ## [1.3.5](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.4...foundryvtt-mediasoup-webrtc-v1.3.5) (2026-12-19)
 
 
