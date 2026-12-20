@@ -15,7 +15,7 @@ event-listener-primitives = "=2.0.3"
 
 # WebSocket server
 tokio-tungstenite = "=0.30.0"
-tokio = { version = "=1.54.1", features = ["full"] }
+tokio = { version = "=1.54.2", features = ["full"] }
 
 # Optional native TLS termination (wss://). Uses the `ring` crypto provider to
 # avoid an aws-lc-rs/cmake build dependency. PEM parsing uses the
