@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.5](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.4...foundryvtt-mediasoup-webrtc-v1.3.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** update rust crate serde_json to v1.0.157 [security] ([#209](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/209)) ([69410f8](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/69410f85d0e29a689cbf08183015b00131569a57))
+
 ## [1.3.4](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.3...foundryvtt-mediasoup-webrtc-v1.3.4) (2026-12-18)
 
 
