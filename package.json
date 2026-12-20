@@ -36,17 +36,17 @@
   "author": "Lauri Gates",
   "license": "MIT",
   "dependencies": {
-    "mediasoup-client": "3.27.0"
+    "mediasoup-client": "3.27.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
     "fake-mediastreamtrack": "2.2.1",
     "happy-dom": "21.0.4",
     "typescript": "7.0.2",
-    "vite": "8.4.2",
+    "vite": "8.4.4",
     "vite-plugin-static-copy": "4.1.1",
     "vitest": "5.1.2"
   },
