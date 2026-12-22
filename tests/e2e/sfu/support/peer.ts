@@ -123,8 +123,20 @@ export class Peer {
     page.on('pageerror', (error) => this.logs.push(`[pageerror] ${error.stack ?? error}`));
   }
 
+  /**
+   * Join the room. In WebKit the page holds a microphone while it joins: a
+   * receive transport that starts before the page captures anything gets no
+   * usable ICE candidate there and stays in state "new", so a player who joins
+   * a room with others already in it may receive nothing.
+   */
   connect(): Promise<boolean> {
-    return this.page.evaluate(() => window.__e2e.connect());
+    const captureFirst = this.context.browser()?.browserType().name() === 'webkit';
+    return this.page.evaluate(async (hold) => {
+      const held = hold ? await navigator.mediaDevices.getUserMedia({ audio: true }) : undefined;
+      const connected = await window.__e2e.connect();
+      for (const track of held?.getTracks() ?? []) track.stop();
+      return connected;
+    }, captureFirst);
   }
 
   status(): Promise<Status> {
@@ -297,7 +309,8 @@ export class Peer {
     const diff =
       first.rgb.reduce((acc, value, i) => acc + Math.abs(value - (second.rgb[i] ?? 0)), 0) /
       first.rgb.length;
-    expect(diff, `${userId}'s picture changes between frames (mean |Δrgb|)`).toBeGreaterThan(0.5);
+    // A frozen picture gives exactly 0; WebKit's mostly static test pattern about 0.3.
+    expect(diff, `${userId}'s picture changes between frames (mean |Δrgb|)`).toBeGreaterThan(0.1);
     expect(notBlank(second), `${userId}'s later frame is not blank`).toBeGreaterThan(8);
   }
 

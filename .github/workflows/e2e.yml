@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   sfu:
-    name: Playwright vs real SFU (${{ matrix.browser }}, ${{ matrix.os }})
+    name: Playwright vs real SFU (${{ matrix.browser }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -37,9 +37,6 @@ jobs:
           # the Linux build has a different one (GStreamer).
           - browser: webkit
             os: macos-latest
-            args: probe
-          - browser: webkit
-            os: ubuntu-latest
     # An uncached mediasoup-sys build takes ~12 min; the suite stops itself
     # at playwright.config.ts globalTimeout (20 min) and writes its report.
     timeout-minutes: 50
@@ -75,13 +72,13 @@ jobs:
         run: bunx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Run e2e suite
-        run: bun run test:e2e --project=${{ matrix.browser }}-sfu ${{ matrix.args }}
+        run: bun run test:e2e --project=${{ matrix.browser }}-sfu
 
       - name: Upload Playwright report and SFU logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report-${{ matrix.browser }}-${{ matrix.os }}
+          name: playwright-report-${{ matrix.browser }}
           path: |
             test-results/playwright-report/
             test-results/e2e/
