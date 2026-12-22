@@ -11,7 +11,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './tests/e2e/load',
   testMatch: '**/*.spec.ts',
-  outputDir: 'test-results/load-artifacts',
+  outputDir: 'test-results/load',
   fullyParallel: false,
   workers: 1,
   retries: 0,

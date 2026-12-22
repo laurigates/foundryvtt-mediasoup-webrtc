@@ -174,7 +174,9 @@ just load-test 4,8,2x5      # a room of 4, a room of 8, two rooms of 5
 ```
 
 The table goes to stdout and `test-results/load/results.md`, with the raw
-numbers in `results.json`. Results from one machine are in
+numbers in `results.json` and one file per step. A step fails, and is left out
+of the table, when any peer gets no data on one of its streams during the
+sample. Each run empties the directory first. Results from one machine are in
 [`server/README.md`](../server/README.md#capacity).
 
 | Variable | Default | Meaning |

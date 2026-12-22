@@ -87,7 +87,7 @@ empty or unrecognised value means the default.
 | `MEDIASOUP_MAX_CONNECTIONS` | `500` | Most open WebSocket connections in total. `0` means unlimited; unset, empty or unparsable means the default. |
 | `MEDIASOUP_MAX_CONNECTIONS_PER_IP` | `32` | Most open connections from one source IP. `0` means unlimited. Behind a reverse proxy every client has the proxy's address: raise it or set it to `0` there. |
 | `MEDIASOUP_TAP_URL` | unset | Enables the audio tap ([ADR-005](../docs/blueprint/adrs/ADR-005-audio-tap-for-session-transcription.md)): the audio of peers that sent `transcribe: true` is streamed to this `ws://` URL (a transcription service such as Session Scribe). `wss://` is not supported; keep the link on loopback or a private network. |
-| `MEDIASOUP_TAP_TOKEN` | unset | Sent to the tap endpoint as `Authorization: Bearer <token>`. |
+| `MEDIASOUP_TAP_TOKEN` | unset | Sent to the tap endpoint as `Authorization: Bearer <token>`. Surrounding whitespace is trimmed; whitespace inside it is a startup error. |
 
 ### Startup validation
 
@@ -333,10 +333,12 @@ room.
    `nudge` frame
    (`{"type":"nudge","version":1,"roomId","toUserId","from","text","nudgeId"}`,
    `text` non-blank and at most 280 characters, `from` at most 128) is relayed
-   as a `nudge` notification to every peer of `toUserId` in `roomId`. Invalid
-   frames, unknown rooms and users not in the room are logged and dropped;
-   the nudge text itself is never logged. See ADR-005, "Tap protocol v1:
-   inbound frames".
+   as a `nudge` notification to every peer of `toUserId` in `roomId`, and
+   answered on the tap with
+   `{"type":"nudgeResult","version":1,"nudgeId","delivered"}`; `delivered` is
+   `false` when the room is unknown or the user is not in it. Invalid frames
+   are logged and dropped without an answer; the nudge text itself is never
+   logged. See ADR-005, "Tap protocol v1: inbound frames".
 5. **Keepalive.** The server sends a WebSocket ping every 15 seconds. Any
    inbound frame, pong or otherwise, resets the count. After 3 consecutive
    pings with nothing received, the peer is dropped (so a dead client is
