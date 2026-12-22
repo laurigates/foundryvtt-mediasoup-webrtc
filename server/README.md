@@ -202,6 +202,48 @@ Against resource exhaustion (#118), the server enforces:
 - **Outgoing queue:** up to 1024 messages may wait for a peer. A peer that
   stops reading its socket until the queue is full is disconnected.
 
+### Capacity
+
+Measured on 2026-12-22 with `just load-test 2,4,6,8,10,12,2x5`, one mediasoup
+worker, server version 1.3.6. The machine was a cloud VM with 4 vCPUs (Intel Xeon at 2.10 GHz)
+and 16 GiB of RAM, and it ran the test browsers too. Every peer sends
+microphone and 640x480 camera at 30 fps and receives everyone else in its room.
+A consumer is one audio or video stream sent to one peer.
+
+| Rooms x peers | Consumers | Server in / out | Server CPU (one core = 100%) | Server memory | Packet loss | Highest jitter | Highest round trip | Whole machine CPU |
+|---|---|---|---|---|---|---|---|---|
+| 1 x 2 | 4 | 1.6 / 1.6 Mbit/s | 2% | 24 MiB | 0% | 0 ms | 1 ms | 12% |
+| 1 x 4 | 24 | 3.2 / 9.7 Mbit/s | 5% | 28 MiB | 0% | 1 ms | 1 ms | 29% |
+| 1 x 6 | 60 | 4.8 / 24.1 Mbit/s | 9% | 32 MiB | 0% | 2 ms | 2 ms | 53% |
+| 1 x 8 | 112 | 6.5 / 45.6 Mbit/s | 12% | 35 MiB | 0% | 3 ms | 4 ms | 72% |
+| 1 x 10 | 180 | 8.2 / 73.5 Mbit/s | 14% | 40 MiB | 0% | 7 ms | 4 ms | 83% |
+| 1 x 12 | 264 | 9.6 / 106.0 Mbit/s | 19% | 44 MiB | 0% | 14 ms | 12 ms | 98% |
+| 2 x 5 | 80 | 8.2 / 32.6 Mbit/s | 12% | 38 MiB | 0% | 6 ms | 7 ms | 87% |
+
+What this shows:
+
+- **The SFU was never the limit.** At 12 peers the test browsers had used up
+  the machine while the server used a fifth of one core. The point where the
+  server itself degrades has not been measured; that needs a machine with more
+  cores for the browsers.
+- **Upload bandwidth runs out first on a home connection.** The server sends
+  every camera to every other player, so its upload grows with
+  `peers x (peers - 1)`. The test pattern averaged 0.8 Mbit/s per camera, while
+  Chromium allows a 640x480 camera up to 1.7 Mbit/s. Plan for the higher
+  figure: about 35 Mbit/s of upload for 5 players, 95 Mbit/s for 8.
+- **One worker is enough for a few groups.** A worker runs on one core, and the
+  mediasoup documentation puts it at
+  [about 500 consumers](https://mediasoup.org/documentation/v3/scalability/),
+  which is one room of 16 or six rooms of 7. Raise `MEDIASOUP_NUM_WORKERS`
+  beyond that. A room stays on one worker, so more workers help more rooms, not
+  a bigger room.
+- **The default port range is the first configured limit**, at about 50
+  clients (see [Networking](#networking)). The per-peer cap of 512 consumers
+  is not reached until a room has 258 peers.
+
+The network was the machine's own, so loss, jitter and round trip show what the
+server and browsers add, not what players see over the internet.
+
 ## Signaling protocol
 
 JSON text frames over the WebSocket. The client-side counterpart is

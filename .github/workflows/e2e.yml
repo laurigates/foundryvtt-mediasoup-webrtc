@@ -24,11 +24,19 @@ concurrency:
 jobs:
   sfu:
     name: Playwright vs real SFU (${{ matrix.browser }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit]
+        include:
+          - browser: chromium
+            os: ubuntu-latest
+          - browser: firefox
+            os: ubuntu-latest
+          # Playwright's macOS WebKit uses Apple's media stack, as Safari does;
+          # the Linux build has a different one (GStreamer).
+          - browser: webkit
+            os: macos-latest
     # An uncached mediasoup-sys build takes ~12 min; the suite stops itself
     # at playwright.config.ts globalTimeout (20 min) and writes its report.
     timeout-minutes: 50
