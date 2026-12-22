@@ -5,6 +5,7 @@ use crate::tap::{AudioTap, RoomTap};
 use dashmap::DashMap;
 use mediasoup::prelude::*;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::ops::RangeInclusive;
@@ -357,6 +358,9 @@ impl Room {
     /// connection is asked to close with [`CLOSE_CODE_REPLACED`]. Returns the
     /// evicted peers.
     ///
+    /// The rest of the room gets `peerJoined`, unless the user was already
+    /// there (an eviction is a replacement, not an arrival).
+    ///
     /// A `reconnect` join (a client's backoff loop after a connection loss)
     /// may only replace connections of its own session: if the same user has
     /// a peer from a different (or unknown) session, that is a newer tab that
@@ -380,11 +384,14 @@ impl Room {
                 )));
             }
             let duplicate_ids: Vec<String> = duplicates.into_iter().map(|(id, _)| id).collect();
-            let evicted = duplicate_ids
+            let evicted: Vec<Arc<Peer>> = duplicate_ids
                 .iter()
                 .filter_map(|id| self.peers.remove(id).map(|(_, p)| p))
                 .collect();
             self.peers.insert(peer.id.clone(), peer.clone());
+            if evicted.is_empty() {
+                self.notify_presence("peerJoined", &peer);
+            }
             evicted
         };
 
@@ -407,16 +414,49 @@ impl Room {
         Ok(evicted)
     }
 
-    /// Remove a peer from the room. Returns whether it was present.
+    /// Remove a peer from the room. Returns whether it was present. The rest
+    /// of the room gets `peerLeft`, unless the user is back on a newer
+    /// connection.
     pub fn remove_peer(&self, peer_id: &str) -> bool {
         match self.peers.remove(peer_id) {
             Some((_, peer)) => {
                 self.release_peer(&peer);
+                {
+                    // Checked and queued under the join lock, so a concurrent
+                    // join of the same user cannot be followed by a stale
+                    // `peerLeft`.
+                    let _guard = self.join_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !self.peers.iter().any(|p| p.user_id == peer.user_id) {
+                        self.notify_presence("peerLeft", &peer);
+                    }
+                }
                 info!("Removed peer {} from room {}", peer_id, self.id);
                 true
             }
             None => false,
         }
+    }
+
+    /// Tell every other peer that `peer`'s user joined or left the room.
+    fn notify_presence(&self, msg_type: &str, peer: &Peer) {
+        let notification =
+            OutgoingMessage::notification(msg_type, serde_json::json!({ "userId": peer.user_id }));
+        self.broadcast_to_others(&peer.id, notification);
+    }
+
+    /// The users in the room other than `user_id`, sorted (the `authenticate`
+    /// response). A user in the room may have no producers.
+    pub fn list_users_except(&self, user_id: &str) -> Vec<String> {
+        // A join that replaces a user's connection removes the old peer, then
+        // inserts the new one, and announces neither: never list in between.
+        let _guard = self.join_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let users: BTreeSet<String> = self
+            .peers
+            .iter()
+            .filter(|p| p.user_id != user_id)
+            .map(|p| p.user_id.clone())
+            .collect();
+        users.into_iter().collect()
     }
 
     /// Announce a detached peer's producers as closed, then release its
@@ -990,6 +1030,7 @@ mod tests {
         room.add_peer(tab1);
         room.add_peer(tab2);
         room.add_peer(other);
+        let _ = rx_tab2.try_recv(); // peerJoined (user-b)
 
         let note = OutgoingMessage::notification("nudge", serde_json::json!({ "text": "hi" }));
         assert_eq!(room.send_to_user("user-a", note.clone()), 1);
@@ -1135,6 +1176,8 @@ mod tests {
         let (b, mut rx_b) = new_peer("user-b");
         room.add_peer(a.clone());
         room.add_peer(b.clone());
+        let joined = rx_a.try_recv().expect("peerJoined for A");
+        assert_eq!(joined.msg_type.as_deref(), Some("peerJoined"));
 
         let producer_id = produce_audio(&room, &a, 2222).await.id().to_string();
         // B was told about the new producer.
@@ -1193,6 +1236,67 @@ mod tests {
             old.take_close_request().map(|c| c.code),
             Some(CLOSE_CODE_REPLACED)
         );
+    }
+
+    /// Joins and leaves are announced to the others, with or without
+    /// producers; replacing a user's connection is neither.
+    #[tokio::test]
+    async fn presence_is_announced_once_per_user() {
+        let (_manager, _worker, room) = test_room().await;
+        let next = |rx: &mut mpsc::Receiver<OutgoingMessage>| {
+            rx.try_recv().ok().map(|m| {
+                (
+                    m.msg_type.unwrap_or_default(),
+                    m.extra["userId"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+        };
+        let event = |kind: &str| Some((kind.to_string(), "user-b".to_string()));
+
+        let (a, mut rx_a) = new_peer("user-a");
+        room.add_peer(a.clone());
+        assert!(room.list_users_except("user-a").is_empty());
+
+        let (old, mut rx_old) = new_peer("user-b");
+        room.add_peer(old.clone());
+        assert_eq!(next(&mut rx_a), event("peerJoined"));
+        assert_eq!(next(&mut rx_old), None, "not told about itself");
+        assert_eq!(room.list_users_except("user-a"), ["user-b"]);
+        assert_eq!(room.list_users_except("user-b"), ["user-a"]);
+
+        // A reload replaces the connection; the evicted one then cleans up.
+        let (new, _rx_new) = new_peer("user-b");
+        room.add_peer(new.clone());
+        room.remove_peer(&old.id);
+        assert_eq!(next(&mut rx_a), None);
+        assert_eq!(room.list_users_except("user-a"), ["user-b"]);
+
+        room.remove_peer(&new.id);
+        assert_eq!(next(&mut rx_a), event("peerLeft"));
+        assert!(room.list_users_except("user-a").is_empty());
+    }
+
+    /// A user whose connection is being replaced is never missing from the
+    /// list, since the replacement is not announced.
+    #[tokio::test]
+    async fn listed_users_include_one_being_replaced() {
+        let (_manager, _worker, room) = test_room().await;
+        room.add_peer(new_peer("user-b").0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let missed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..2_000 {
+                    room.add_peer(new_peer("user-b").0);
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            let mut missed = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                missed += usize::from(room.list_users_except("user-a").is_empty());
+            }
+            missed
+        });
+        assert_eq!(missed, 0);
     }
 
     /// A peer that stops draining its queue is asked to shut down instead of

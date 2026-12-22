@@ -553,7 +553,12 @@ impl MediaSoupServer {
         // client as a failed authenticate. This is sent before the outgoing
         // task starts, so it precedes any notification queued since the join.
         let reply = match &joined {
-            Ok(_) => request_id.map(|id| OutgoingMessage::response(id, serde_json::json!({}))),
+            // Listed after the join: a user who joins or leaves from here on is
+            // also announced by a queued notification.
+            Ok(room) => request_id.map(|id| {
+                let users = room.list_users_except(&peer.user_id);
+                OutgoingMessage::response(id, serde_json::json!({ "users": users }))
+            }),
             Err(e) => request_id.map(|id| OutgoingMessage::error(id, e.to_string())),
         };
         let replied = match reply {
@@ -1323,6 +1328,7 @@ mod tests {
         let (tx_b, mut rx_b) = mpsc::channel(PEER_QUEUE_CAPACITY);
         room.add_peer(Arc::new(Peer::new("user-a".to_string(), tx_a)));
         room.add_peer(Arc::new(Peer::new("user-b".to_string(), tx_b)));
+        let _ = rx_a.try_recv(); // peerJoined (user-b)
         let rooms = DashMap::new();
         rooms.insert("world".to_string(), room);
 

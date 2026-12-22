@@ -141,6 +141,8 @@ export interface MediaSoupVTTClientEvents {
   stateChanged: StateChange;
   transportStateChanged: TransportStateChange;
   localTrackEnded: LocalTrackEnded;
+  /** {@link MediaSoupVTTClient.roomUserIds} changed. */
+  roomUsersChanged: undefined;
   reconnecting: ReconnectScheduled;
   iceRestart: IceRestartStarted;
   nudge: NudgeReceived;
@@ -346,6 +348,12 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
   readonly consumerToUserMap = new Map<string, string>();
   /** userId -> the current remote track of each kind. */
   readonly remoteUserTracks = new Map<string, Partial<Record<MediaKind, RemoteTrackInfo>>>();
+  /**
+   * The other users in the room, with or without media, or `null` when not
+   * connected or when the server is too old to report them. Kept through a
+   * reconnect until the new join replaces it.
+   */
+  roomUserIds: ReadonlySet<string> | null = null;
   readonly requestMap = new Map<string, PendingRequest>();
   requestIdCounter = 0;
 
@@ -552,7 +560,9 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       if (this.roomId) auth.roomId = this.roomId;
       if (this.userName) auth.userName = this.userName;
       try {
-        await this.request(SIG_MSG_TYPES.AUTHENTICATE, auth);
+        const joined = await this.request(SIG_MSG_TYPES.AUTHENTICATE, auth);
+        assertCurrent();
+        this.#setRoomUsers(Array.isArray(joined?.users) ? new Set(joined.users) : null);
       } catch (error) {
         if (error instanceof SignalingError && error.failure === 'server') {
           throw new AuthenticationError(`Authentication failed: ${error.message}`);
@@ -621,6 +631,7 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     // next connect() must start a fresh one instead of returning it.
     this.#connectPromise = null;
     this.#teardown();
+    this.#setRoomUsers(null);
     this.#setState('disconnected');
   }
 
@@ -959,6 +970,12 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     }
 
     switch (message.type) {
+      case SIG_MSG_TYPES.PEER_JOINED:
+        this.#updateRoomUser(message.userId, true);
+        break;
+      case SIG_MSG_TYPES.PEER_LEFT:
+        this.#updateRoomUser(message.userId, false);
+        break;
       case SIG_MSG_TYPES.NEW_PRODUCER:
         void this.handleNewRemoteProducer(message);
         break;
@@ -983,6 +1000,23 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
         if (message.error) log(`Server error: ${message.error}`, 'warn');
         else log(`Unhandled signaling message type: ${message.type}`, 'debug');
     }
+  }
+
+  // ==== Room presence ====
+
+  #setRoomUsers(users: ReadonlySet<string> | null): void {
+    if (users === this.roomUserIds) return;
+    this.roomUserIds = users;
+    this.emit('roomUsersChanged', undefined);
+  }
+
+  #updateRoomUser(userId: unknown, present: boolean): void {
+    if (typeof userId !== 'string' || !this.roomUserIds) return;
+    if (this.roomUserIds.has(userId) === present) return;
+    const users = new Set(this.roomUserIds);
+    if (present) users.add(userId);
+    else users.delete(userId);
+    this.#setRoomUsers(users);
   }
 
   async #createTransport(direction: TransportDirection): Promise<Transport> {

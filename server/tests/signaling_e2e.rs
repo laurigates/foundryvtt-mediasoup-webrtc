@@ -152,7 +152,10 @@ impl Client {
             )
             .await
             .unwrap_or_else(|e| panic!("{name}: authenticate failed: {e}"));
-        assert_eq!(data, json!({}), "{name}: authenticate returns {{}}");
+        assert!(
+            data["users"].is_array(),
+            "{name}: authenticate lists the room's users: {data}"
+        );
         client
     }
 
@@ -583,6 +586,38 @@ async fn disconnect_announces_producer_closed() {
     a.ws.close(None).await.expect("close");
     let closed = b.notification("producerClosed").await;
     assert_eq!(closed["producerId"], producer_id.as_str());
+}
+
+/// A user who sends no media is still visible to the room: listed in the
+/// `authenticate` response and announced by `peerJoined` / `peerLeft`.
+#[tokio::test]
+async fn presence_covers_users_without_media() {
+    let addr = start_server().await;
+    let auth = |user: &str| json!({ "token": TOKEN, "userId": user, "roomId": ROOM });
+
+    let mut a = Client::connect(addr, "A").await;
+    assert_eq!(
+        a.ok("authenticate", auth("user-a")).await,
+        json!({ "users": [] })
+    );
+    let mut b = Client::connect(addr, "B").await;
+    assert_eq!(
+        b.ok("authenticate", auth("user-b")).await,
+        json!({ "users": ["user-a"] })
+    );
+    // Another world's users are not mixed in.
+    let _other = Client::join(addr, "C", "user-c", "other-world").await;
+
+    assert_eq!(
+        a.notification("peerJoined").await,
+        json!({ "type": "peerJoined", "userId": "user-b" })
+    );
+    b.ws.close(None).await.expect("close");
+    assert_eq!(
+        a.notification("peerLeft").await,
+        json!({ "type": "peerLeft", "userId": "user-b" })
+    );
+    assert!(a.notifications.is_empty(), "{:?}", a.notifications);
 }
 
 /// A second connection for the same user in the same room evicts the first:
