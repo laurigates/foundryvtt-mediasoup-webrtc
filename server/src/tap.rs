@@ -11,7 +11,8 @@
 //!
 //! # Tap protocol v1
 //!
-//! - Text frame: JSON control event, `streamStart` or `streamStop`.
+//! - Text frame: JSON control event, `streamStart` or `streamStop`, or
+//!   `nudgeResult`, the answer to an inbound `nudge`.
 //! - Binary frame: 4-byte big-endian stream id, then one RTP packet as the
 //!   consumer emitted it.
 //!
@@ -65,15 +66,25 @@ pub const NUDGE_MAX_FROM_CHARS: usize = 128;
 pub struct TapConfig {
     /// `ws://` URL of the transcription service.
     pub url: String,
-    /// Sent as `Authorization: Bearer <token>` when set.
+    /// Sent as `Authorization: Bearer <token>` when set. Holds no whitespace
+    /// (see [`TapConfig::validate`]).
     pub token: Option<String>,
 }
 
 impl TapConfig {
     /// Validate the endpoint. Only `ws://` is accepted: the server is built
     /// without a TLS client, so run the tap over a private network (loopback,
-    /// a Docker network or a WireGuard/Tailscale link).
+    /// a Docker network or a WireGuard/Tailscale link). A token holding
+    /// whitespace is a paste error that the receiver would answer with 401 on
+    /// every attempt, so it is refused here.
     pub fn validate(&self) -> Result<()> {
+        if let Some(token) = &self.token
+            && token.contains(char::is_whitespace)
+        {
+            return Err(MediaSoupError::Config(
+                "MEDIASOUP_TAP_TOKEN contains whitespace".to_string(),
+            ));
+        }
         if self.url.starts_with("ws://") {
             Ok(())
         } else if self.url.starts_with("wss://") {
@@ -110,8 +121,18 @@ pub struct StreamInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TapEvent {
     Start(StreamInfo),
-    Rtp { stream_id: u32, packet: Vec<u8> },
-    Stop { stream_id: u32 },
+    Rtp {
+        stream_id: u32,
+        packet: Vec<u8>,
+    },
+    Stop {
+        stream_id: u32,
+    },
+    /// Whether an inbound nudge reached a connection of its recipient.
+    NudgeResult {
+        nudge_id: u64,
+        delivered: bool,
+    },
 }
 
 impl TapEvent {
@@ -131,6 +152,18 @@ impl TapEvent {
                     "type": "streamStop",
                     "version": TAP_PROTOCOL_VERSION,
                     "streamId": stream_id,
+                })
+                .to_string(),
+            ),
+            TapEvent::NudgeResult {
+                nudge_id,
+                delivered,
+            } => Message::text(
+                serde_json::json!({
+                    "type": "nudgeResult",
+                    "version": TAP_PROTOCOL_VERSION,
+                    "nudgeId": nudge_id,
+                    "delivered": delivered,
                 })
                 .to_string(),
             ),
@@ -293,13 +326,20 @@ pub fn backoff_delay(attempt: u32) -> Duration {
     Duration::from_secs(secs).min(TAP_MAX_BACKOFF)
 }
 
+/// Whether failed connect attempt `attempt` (0-based, counted since the tap
+/// was last connected) is logged at warn: the first one, then once per
+/// [`TAP_MAX_BACKOFF`]. The attempts in between are logged at debug.
+pub fn warns_on_connect_failure(attempt: u32) -> bool {
+    attempt == 0 || backoff_delay(attempt) == TAP_MAX_BACKOFF
+}
+
 /// The live streams, kept by the forwarder so a reconnect can replay their
 /// `streamStart` events.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ActiveStreams(BTreeMap<u32, StreamInfo>);
 
 impl ActiveStreams {
-    /// Track a control event. RTP events change nothing.
+    /// Track a stream starting or stopping. Other events change nothing.
     pub fn apply(&mut self, event: &TapEvent) {
         match event {
             TapEvent::Start(info) => {
@@ -308,7 +348,7 @@ impl ActiveStreams {
             TapEvent::Stop { stream_id } => {
                 self.0.remove(stream_id);
             }
-            TapEvent::Rtp { .. } => {}
+            TapEvent::Rtp { .. } | TapEvent::NudgeResult { .. } => {}
         }
     }
 
@@ -372,6 +412,15 @@ impl AudioTap {
         if self.control.send(event).is_err() {
             debug!("Audio tap forwarder is gone; control event discarded");
         }
+    }
+
+    /// Tell the receiver whether its nudge reached the recipient. Lost when
+    /// the tap is disconnected.
+    pub fn send_nudge_result(&self, nudge_id: u64, delivered: bool) {
+        self.send_control(TapEvent::NudgeResult {
+            nudge_id,
+            delivered,
+        });
     }
 
     /// Queue one RTP packet without blocking. Returns whether it was queued.
@@ -626,8 +675,11 @@ pub async fn run_forwarder(
                     }
                 }
             }
+            Err(e) if warns_on_connect_failure(attempt) => {
+                warn!("Audio tap cannot connect to {}: {}", config.url, e);
+            }
             Err(e) => {
-                debug!("Audio tap cannot reach {}: {}", config.url, e);
+                debug!("Audio tap cannot connect to {}: {}", config.url, e);
             }
         }
         let delay = backoff_delay(attempt);
@@ -795,6 +847,27 @@ mod tests {
     }
 
     #[test]
+    fn nudge_result_is_tagged_json() {
+        let result = TapEvent::NudgeResult {
+            nudge_id: 12,
+            delivered: false,
+        };
+        let Message::Text(text) = result.to_message() else {
+            panic!("expected a text frame");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "nudgeResult",
+                "version": TAP_PROTOCOL_VERSION,
+                "nudgeId": 12,
+                "delivered": false,
+            })
+        );
+    }
+
+    #[test]
     fn active_streams_replay_live_starts_only() {
         let mut active = ActiveStreams::default();
         active.apply(&TapEvent::Start(info(2)));
@@ -804,6 +877,10 @@ mod tests {
             packet: vec![],
         });
         active.apply(&TapEvent::Stop { stream_id: 2 });
+        active.apply(&TapEvent::NudgeResult {
+            nudge_id: 1,
+            delivered: true,
+        });
         assert_eq!(active.replay(), vec![TapEvent::Start(info(1))]);
     }
 
@@ -814,6 +891,26 @@ mod tests {
         assert_eq!(backoff_delay(4), Duration::from_secs(16));
         assert_eq!(backoff_delay(5), TAP_MAX_BACKOFF);
         assert_eq!(backoff_delay(u32::MAX), TAP_MAX_BACKOFF);
+    }
+
+    #[test]
+    fn connect_failures_warn_first_and_then_at_the_backoff_cap() {
+        let warned: Vec<u32> = (0..8).filter(|a| warns_on_connect_failure(*a)).collect();
+        assert_eq!(warned, [0, 5, 6, 7]);
+    }
+
+    #[test]
+    fn tap_token_must_not_hold_whitespace() {
+        let with_token = |token: &str| TapConfig {
+            url: "ws://127.0.0.1:8787/tap".to_string(),
+            token: Some(token.to_string()),
+        };
+        assert!(with_token("s3cret").validate().is_ok());
+        for bad in ["s3 cret", " s3cret", "s3cret\n", "s3\tcret"] {
+            let message = with_token(bad).validate().unwrap_err().to_string();
+            assert!(message.contains("MEDIASOUP_TAP_TOKEN"), "{message}");
+            assert!(!message.contains("cret"), "token leaked: {message}");
+        }
     }
 
     #[test]

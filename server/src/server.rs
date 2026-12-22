@@ -17,8 +17,8 @@ use mediasoup::worker::{WorkerLogLevel, WorkerLogTag, WorkerSettings};
 use mediasoup::worker_manager::WorkerManager;
 use serde_json::Value;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
@@ -224,8 +224,8 @@ fn load_tls_acceptor(tls: &TlsConfig) -> Result<TlsAcceptor> {
 
 /// Carry out one command the tap receiver sent back. A nudge goes, as a
 /// `nudge` notification, to every peer of its recipient in its room. Returns
-/// how many peers it reached; an unknown room or user is logged at debug and
-/// dropped.
+/// how many peers it was queued for; an unknown room or user is logged at debug
+/// and dropped.
 fn deliver_inbound(rooms: &DashMap<String, Arc<Room>>, command: InboundTapCommand) -> usize {
     match command {
         InboundTapCommand::Nudge(nudge) => {
@@ -253,13 +253,24 @@ fn deliver_inbound(rooms: &DashMap<String, Arc<Room>>, command: InboundTapComman
     }
 }
 
-/// Deliver tap commands until the forwarder drops its sender.
+/// Deliver tap commands until the forwarder drops its sender, answering each
+/// nudge with a `nudgeResult`.
+///
+/// Holds the tap weakly: the forwarder stops when the tap's queues close, and
+/// this task stops when the forwarder does, so a strong reference would keep
+/// both alive forever.
 async fn run_inbound(
     rooms: Arc<DashMap<String, Arc<Room>>>,
     mut inbound: mpsc::Receiver<InboundTapCommand>,
+    tap: Weak<AudioTap>,
 ) {
     while let Some(command) = inbound.recv().await {
-        deliver_inbound(&rooms, command);
+        let InboundTapCommand::Nudge(nudge) = &command;
+        let nudge_id = nudge.nudge_id;
+        let delivered = deliver_inbound(&rooms, command) > 0;
+        if let Some(tap) = tap.upgrade() {
+            tap.send_nudge_result(nudge_id, delivered);
+        }
     }
 }
 
@@ -293,7 +304,7 @@ impl MediaSoupServer {
                     tap_config.url
                 );
                 tokio::spawn(run_forwarder(tap_config.clone(), receivers, inbound_tx));
-                tokio::spawn(run_inbound(rooms.clone(), inbound_rx));
+                tokio::spawn(run_inbound(rooms.clone(), inbound_rx, Arc::downgrade(&tap)));
                 Some(tap)
             }
             None => None,
@@ -1336,6 +1347,64 @@ mod tests {
         assert_eq!(deliver_inbound(&rooms, nudge("other-world", "user-a")), 0);
         assert_eq!(deliver_inbound(&rooms, nudge("world", "nobody")), 0);
         assert!(rx_a.try_recv().is_err());
+    }
+
+    /// Every nudge is answered on the tap, and the task does not keep the tap
+    /// alive once the server drops it.
+    #[tokio::test]
+    async fn nudges_are_answered_with_a_result() {
+        use crate::room::{PEER_QUEUE_CAPACITY, Peer, Room};
+        use crate::tap::{AudioTap, InboundTapCommand, Nudge, TapEvent};
+        use dashmap::DashMap;
+        use mediasoup::worker::WorkerSettings;
+        use mediasoup::worker_manager::WorkerManager;
+        use std::sync::Arc;
+        use tokio::sync::mpsc;
+
+        let manager = WorkerManager::new();
+        let worker = manager
+            .create_worker(WorkerSettings::default())
+            .await
+            .expect("failed to spawn mediasoup worker");
+        let room = Arc::new(
+            Room::new("world".to_string(), &worker)
+                .await
+                .expect("failed to create room"),
+        );
+        let (tx, _rx) = mpsc::channel(PEER_QUEUE_CAPACITY);
+        room.add_peer(Arc::new(Peer::new("user-a".to_string(), tx)));
+        let rooms = Arc::new(DashMap::new());
+        rooms.insert("world".to_string(), room);
+
+        let (tap, mut receivers) = AudioTap::new(1);
+        let (commands, inbound) = mpsc::channel(4);
+        let task = tokio::spawn(super::run_inbound(rooms, inbound, Arc::downgrade(&tap)));
+        for (nudge_id, to) in [(1, "user-a"), (2, "nobody")] {
+            commands
+                .send(InboundTapCommand::Nudge(Nudge {
+                    room_id: "world".to_string(),
+                    to_user_id: to.to_string(),
+                    from: "Lauri".to_string(),
+                    text: "Your call".to_string(),
+                    nudge_id,
+                }))
+                .await
+                .expect("run_inbound is running");
+        }
+        for (nudge_id, delivered) in [(1, true), (2, false)] {
+            assert_eq!(
+                receivers.control.recv().await,
+                Some(TapEvent::NudgeResult {
+                    nudge_id,
+                    delivered
+                })
+            );
+        }
+
+        drop(tap);
+        assert_eq!(receivers.control.recv().await, None, "the tap is gone");
+        drop(commands);
+        task.await.expect("run_inbound ends with its queue");
     }
 
     /// A scratch directory under the system temp dir, removed on drop.
