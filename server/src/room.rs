@@ -447,6 +447,9 @@ impl Room {
     /// The users in the room other than `user_id`, sorted (the `authenticate`
     /// response). A user in the room may have no producers.
     pub fn list_users_except(&self, user_id: &str) -> Vec<String> {
+        // A join that replaces a user's connection removes the old peer, then
+        // inserts the new one, and announces neither: never list in between.
+        let _guard = self.join_lock.lock().unwrap_or_else(|e| e.into_inner());
         let users: BTreeSet<String> = self
             .peers
             .iter()
@@ -1271,6 +1274,29 @@ mod tests {
         room.remove_peer(&new.id);
         assert_eq!(next(&mut rx_a), event("peerLeft"));
         assert!(room.list_users_except("user-a").is_empty());
+    }
+
+    /// A user whose connection is being replaced is never missing from the
+    /// list, since the replacement is not announced.
+    #[tokio::test]
+    async fn listed_users_include_one_being_replaced() {
+        let (_manager, _worker, room) = test_room().await;
+        room.add_peer(new_peer("user-b").0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let missed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..2_000 {
+                    room.add_peer(new_peer("user-b").0);
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            let mut missed = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                missed += usize::from(room.list_users_except("user-a").is_empty());
+            }
+            missed
+        });
+        assert_eq!(missed, 0);
     }
 
     /// A peer that stops draining its queue is asked to shut down instead of
