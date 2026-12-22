@@ -4,7 +4,7 @@
  * Builds nothing: `dist/` (bun run build) and the SFU release binary
  * (cargo build --release in server/) must exist already. Starts:
  *  - the real Rust SFU on a free 127.0.0.1 port, with an auth token and a
- *    small RTC port range, announced as 127.0.0.1;
+ *    small RTC port range, announced as this host's own address (see sfu-server.ts);
  *  - a static server with a snapshot of `dist/` (copied to
  *    test-results/e2e-dist, so a `bun run build` or `just dev` during the run
  *    cannot swap the bundle under test) at /modules/mediasoup-vtt/ and the

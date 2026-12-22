@@ -77,8 +77,6 @@ export default defineConfig({
             'media.navigator.permission.disabled': true,
             'media.autoplay.default': 0,
             'media.autoplay.blocking_policy': 0,
-            // The SFU announces 127.0.0.1, which Firefox's ICE skips by default.
-            'media.peerconnection.ice.loopback': true,
           },
         },
       },
