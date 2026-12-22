@@ -81,10 +81,9 @@ real media flow, which only the e2e tiers prove.
   per project in `playwright.config.ts`.
 - `playwright.config.ts` has one project per engine: `chromium-sfu`,
   `firefox-sfu` and `webkit-sfu`. CI runs WebKit on macOS, because Playwright's
-  Linux WebKit has a different media stack from Safari's. Two things differ in
-  WebKit (`support/peer.ts`): every peer gets its own browser, since WebKit
-  mutes the capture of all pages but one, and a peer turns its microphone on
-  before it joins (see the README's browser table for the bug this avoids).
+  Linux WebKit has a different media stack from Safari's. In
+  WebKit every peer gets its own browser (`support/peer.ts`), since WebKit
+  mutes the capture of all pages but one.
 
 ### Specs
 

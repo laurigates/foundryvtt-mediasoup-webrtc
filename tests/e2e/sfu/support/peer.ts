@@ -123,20 +123,8 @@ export class Peer {
     page.on('pageerror', (error) => this.logs.push(`[pageerror] ${error.stack ?? error}`));
   }
 
-  /**
-   * Join the room. In WebKit the page holds a microphone while it joins: a
-   * receive transport that starts before the page captures anything gets no
-   * usable ICE candidate there and stays in state "new", so a player who joins
-   * a room with others already in it may receive nothing.
-   */
   connect(): Promise<boolean> {
-    const captureFirst = this.context.browser()?.browserType().name() === 'webkit';
-    return this.page.evaluate(async (hold) => {
-      const held = hold ? await navigator.mediaDevices.getUserMedia({ audio: true }) : undefined;
-      const connected = await window.__e2e.connect();
-      for (const track of held?.getTracks() ?? []) track.stop();
-      return connected;
-    }, captureFirst);
+    return this.page.evaluate(() => window.__e2e.connect());
   }
 
   status(): Promise<Status> {
