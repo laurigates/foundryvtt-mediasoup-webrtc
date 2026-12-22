@@ -229,7 +229,7 @@ room.
 
 | `type` | Request fields | `data` on success | Notes |
 |---|---|---|---|
-| `authenticate` | `token`, `userId`, `roomId`?, `sessionId`?, `reconnect`?, `userName`?, `transcribe`? | `{}` | Must be the first frame. See below. A later `authenticate` is a no-op. |
+| `authenticate` | `token`, `userId`, `roomId`?, `sessionId`?, `reconnect`?, `userName`?, `transcribe`? | `{ users: [userId] }` | Must be the first frame. `users` lists the other users in the room, with or without producers. See below. A later `authenticate` is a no-op. |
 | `getRouterRtpCapabilities` | none | router RTP capabilities | For `device.load()`. |
 | `createWebRtcTransport` | `producing`?, `consuming`?, `sctpCapabilities`? | `{ id, iceParameters, iceCandidates, dtlsParameters, sctpParameters? }` | SCTP is enabled only when `sctpCapabilities` is sent. |
 | `connectTransport` | `transportId`, `dtlsParameters` | `{}` | |
@@ -247,6 +247,8 @@ room.
 
 | `type` | Fields | Sent to |
 |---|---|---|
+| `peerJoined` | `userId` | Every other peer in the room, when a user joins (not when a newer connection replaces the user's old one). |
+| `peerLeft` | `userId` | Every other peer in the room, when a user's last connection is gone. |
 | `newProducer` | `producerId`, `userId`, `kind`, `paused` | Every other peer in the room, when a producer is created. |
 | `producerClosed` | `producerId` | Every other peer in the room, on `closeProducer`, disconnect or eviction. Consumers of that producer are closed on the server. |
 | `producerPaused` | `producerId` | Each peer consuming that producer. |

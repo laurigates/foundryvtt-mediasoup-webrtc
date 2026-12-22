@@ -214,6 +214,7 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
       this.transport.on('consumerAdded', (info) => this.#onRemoteTrackChanged(info)),
       this.transport.on('consumerUpdated', (info) => this.#onRemoteTrackUpdated(info)),
       this.transport.on('consumerRemoved', (info) => this.#onRemoteTrackChanged(info)),
+      this.transport.on('roomUsersChanged', () => this.render()),
       this.transport.on('stateChanged', (change) => this.#onTransportStateChanged(change)),
       this.transport.on('localTrackEnded', (ended) => this.#onLocalTrackEnded(ended)),
       this.transport.on('nudge', (nudge) => this.#onNudge(nudge)),
@@ -417,23 +418,23 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
   // ==== Track manipulation ====
 
   /**
-   * The local user plus, while connected to the SFU, every other active
-   * Foundry user, matching the default client's dock (a tile per active
-   * user). A peer that sends no media still gets a tile (avatar, nameplate,
-   * GM controls). Only active users are listed: CameraViews cannot render a
-   * tile for an inactive or unknown user id.
+   * The local user plus, while connected to the SFU, every active Foundry
+   * user who is in the SFU room. A player who sends no media still gets a
+   * tile (avatar, nameplate, GM controls); a headless Socket.IO client (an
+   * MCP server, a REST bridge) never joins the room, so it gets none (#188).
+   * An SFU too old to report who is in the room gets a tile per active user.
+   * Only active users are listed: CameraViews cannot render a tile for an
+   * inactive or unknown user id.
    */
   override getConnectedUsers(): string[] {
     const users = new Set<string>();
     const self = this.#userId;
     if (self) users.add(self);
     if (!this.transport.isConnected && !this.transport.isReconnecting) return [...users];
+    const inRoom = this.transport.roomUserIds;
     const gameUsers = typeof game !== 'undefined' ? game.users : undefined;
     for (const user of gameUsers ?? []) {
-      if (user?.active && user.id) users.add(user.id);
-    }
-    for (const userId of this.transport.getRemoteUserIds()) {
-      if (gameUsers?.get?.(userId)?.active) users.add(userId);
+      if (user?.active && user.id && (!inRoom || inRoom.has(user.id))) users.add(user.id);
     }
     return [...users];
   }
