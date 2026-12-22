@@ -3,10 +3,14 @@ import { defineConfig, devices } from '@playwright/test';
 /**
  * Playwright: the SFU e2e tier (tests/e2e/sfu).
  *
- * The real dist/mediasoup-vtt.mjs runs in Chromium on a v14-shaped Foundry
- * stub page and talks to the real Rust SFU (server/target/release). Chromium's
- * fake capture devices supply the audio and video. Build both first:
+ * The real dist/mediasoup-vtt.mjs runs on a v14-shaped Foundry stub page
+ * and talks to the real Rust SFU (server/target/release). Each browser's fake
+ * capture devices supply the audio and video. Build both first:
  * `bun run build` and `cd server && cargo build --release`.
+ *
+ * One project per browser engine, because mediasoup-client uses a different
+ * handler in each. `--project chromium-sfu` (or firefox-sfu, webkit-sfu) runs
+ * one of them.
  *
  * PW_CHROMIUM_PATH overrides the browser binary (e.g. a preinstalled
  * Chromium whose revision differs from the one this Playwright pins).
@@ -61,6 +65,27 @@ export default defineConfig({
           ],
         },
       },
+    },
+    {
+      name: 'firefox-sfu',
+      use: {
+        ...devices['Desktop Firefox'],
+        launchOptions: {
+          firefoxUserPrefs: {
+            // Fake camera and microphone, granted without a prompt.
+            'media.navigator.streams.fake': true,
+            'media.navigator.permission.disabled': true,
+            'media.autoplay.default': 0,
+            'media.autoplay.blocking_policy': 0,
+            // The SFU announces 127.0.0.1, which Firefox's ICE skips by default.
+            'media.peerconnection.ice.loopback': true,
+          },
+        },
+      },
+    },
+    {
+      name: 'webkit-sfu',
+      use: { ...devices['Desktop Safari'] },
     },
   ],
 });

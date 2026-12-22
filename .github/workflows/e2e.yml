@@ -1,7 +1,7 @@
 name: E2E (SFU)
 
 # Playwright e2e tier: the real module bundle (dist/mediasoup-vtt.mjs) runs in
-# Chromium with fake camera/microphone on a v14-shaped Foundry stub page and
+# Chromium, Firefox and WebKit with fake camera/microphone on a v14-shaped Foundry stub page and
 # exchanges audio/video through the real Rust SFU (server/). No Foundry license
 # or secrets needed, so it runs on every PR, forks included.
 
@@ -23,8 +23,12 @@ concurrency:
 
 jobs:
   sfu:
-    name: Playwright vs real SFU
+    name: Playwright vs real SFU (${{ matrix.browser }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     # An uncached mediasoup-sys build takes ~12 min; the suite stops itself
     # at playwright.config.ts globalTimeout (20 min) and writes its report.
     timeout-minutes: 50
@@ -54,17 +58,17 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build module bundle
         run: bun run build
-      - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+      - name: Install Playwright browser
+        run: bunx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Run e2e suite
-        run: bun run test:e2e
+        run: bun run test:e2e --project ${{ matrix.browser }}-sfu
 
       - name: Upload Playwright report and SFU logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.browser }}
           path: |
             test-results/playwright-report/
             test-results/e2e/

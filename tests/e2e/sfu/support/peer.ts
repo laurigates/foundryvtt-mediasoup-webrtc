@@ -340,7 +340,12 @@ export interface PeerFactory {
 async function openPeer(browser: Browser, world: string, options: PeerOptions): Promise<Peer> {
   const baseUrl = process.env.E2E_BASE_URL;
   if (!baseUrl) throw new Error('E2E_BASE_URL is not set; is the global setup running?');
-  const context = await browser.newContext({ permissions: ['camera', 'microphone'] });
+  // Only Chromium knows these permission names; Firefox is granted by the
+  // preferences in playwright.config.ts.
+  const chromium = browser.browserType().name() === 'chromium';
+  const context = await browser.newContext(
+    chromium ? { permissions: ['camera', 'microphone'] } : {},
+  );
   const page = await context.newPage();
   const peer = new Peer(options.user, context, page);
   const query = new URLSearchParams({
