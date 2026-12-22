@@ -62,6 +62,36 @@ test('the bundle registers MediaSoupAVClient as the core A/V client', async ({ p
   );
 });
 
+/** The mediasoup-client handler each engine must end up with. */
+const HANDLERS: Record<string, string> = {
+  chromium: 'Chrome111',
+  firefox: 'Firefox120',
+  webkit: 'Safari12',
+};
+
+test('the browser has WebRTC and mediasoup-client picks its handler', async ({
+  peers,
+  browserName,
+}) => {
+  const a = await peers({ user: 'gm' });
+  const support = await a.page.evaluate(() => ({
+    peerConnection: typeof window.RTCPeerConnection,
+    getUserMedia: typeof navigator.mediaDevices?.getUserMedia,
+    handler: (() => {
+      try {
+        return window.game.webrtc.client.transport.prepareDevice();
+      } catch (error) {
+        return String(error);
+      }
+    })(),
+  }));
+  expect(support).toEqual({
+    peerConnection: 'function',
+    getUserMedia: 'function',
+    handler: HANDLERS[browserName],
+  });
+});
+
 test('the module settings, menu and Settings-page hook are registered', async ({ peers }) => {
   const a = await peers({ user: 'gm', users: ['gm'] });
 
@@ -138,7 +168,7 @@ test('device discovery uses the browser devices', async ({ peers }) => {
       video: Object.keys(await client.getVideoSources()).length,
     };
   });
-  // Chromium's fake capture devices.
+  // The browser's fake capture devices.
   expect(sources.audio).toBeGreaterThan(0);
   expect(sources.video).toBeGreaterThan(0);
 });
