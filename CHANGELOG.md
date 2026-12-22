@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.4.0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.6...foundryvtt-mediasoup-webrtc-v1.4.0) (2026-12-22)
+
+
+### Features
+
+* send player-visible world names to Session Scribe ([#223](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/223)) ([edd7a20](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/edd7a20e6803953cc57814257a17a39817018413))
+* **server:** answer nudges on the audio tap and log failed tap connects ([#219](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/219)) ([e15482f](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/e15482fa4f3c5e8bfc0ac6d3d6fb3d189aef7f32))
+
+
+### Bug Fixes
+
+* **client:** restart receiving that never starts in Safari ([#221](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/221)) ([9a11046](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/9a11046ea424f4569501726a75ee4ee561cf6155))
+* give camera tiles only to users in the SFU room ([#220](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/220)) ([7aa5484](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/7aa54845cb38c52a7f2f485ec903317271a1a6cf))
+
 ## [1.3.6](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.5...foundryvtt-mediasoup-webrtc-v1.3.6) (2026-12-20)
 
 
