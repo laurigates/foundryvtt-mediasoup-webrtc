@@ -112,6 +112,14 @@ export interface IceRestartStarted {
   attempt: number;
 }
 
+/** A name from the world, for spelling (ADR-005 glossary). */
+export interface GlossaryEntry {
+  term: string;
+  kind: 'character' | 'npc' | 'place';
+  /** Part of the active scene. */
+  active: boolean;
+}
+
 /** A nudge relayed by the SFU from Session Scribe (ADR-005 inbound frames). */
 export interface NudgeReceived {
   /** Who sent it (a display name typed on the phone page side). */
@@ -1385,6 +1393,11 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
         log(`Could not re-send ${tag}: ${errorMessage(error)}`, 'error'),
       );
     }
+  }
+
+  /** Tell Session Scribe, through the SFU, which names the world uses. */
+  sendGlossary(entries: readonly GlossaryEntry[]): void {
+    this.#notify(SIG_MSG_TYPES.GLOSSARY, { entries });
   }
 
   /** Fire-and-forget request; failures are only logged. */

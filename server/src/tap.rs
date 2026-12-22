@@ -12,7 +12,8 @@
 //! # Tap protocol v1
 //!
 //! - Text frame: JSON control event, `streamStart` or `streamStop`, or
-//!   `nudgeResult`, the answer to an inbound `nudge`.
+//!   `nudgeResult`, the answer to an inbound `nudge`, or `glossary`, the names
+//!   a GM's client reported for a room.
 //! - Binary frame: 4-byte big-endian stream id, then one RTP packet as the
 //!   consumer emitted it.
 //!
@@ -34,7 +35,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::{OnceCell, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -60,6 +61,12 @@ pub const NUDGE_MAX_TEXT_CHARS: usize = 280;
 
 /// Longest nudge sender name, in characters.
 pub const NUDGE_MAX_FROM_CHARS: usize = 128;
+
+/// Most names one `glossary` request may carry.
+pub const GLOSSARY_MAX_ENTRIES: usize = 500;
+
+/// Longest glossary name, in characters.
+pub const GLOSSARY_MAX_TERM_CHARS: usize = 80;
 
 /// Where the tap sends audio (`MEDIASOUP_TAP_URL`, `MEDIASOUP_TAP_TOKEN`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +124,53 @@ pub struct StreamInfo {
     pub payload_type: u8,
 }
 
+/// What a glossary name stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GlossaryKind {
+    Character,
+    Npc,
+    Place,
+}
+
+/// One name from the Foundry world, to help the transcriber spell it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlossaryEntry {
+    pub term: String,
+    pub kind: GlossaryKind,
+    /// Part of the scene being played.
+    #[serde(default)]
+    pub active: bool,
+}
+
+/// Check the entries of a `glossary` request: at most
+/// [`GLOSSARY_MAX_ENTRIES`], each `term` non-blank, free of control characters
+/// and at most [`GLOSSARY_MAX_TERM_CHARS`] characters. An empty list is valid
+/// and clears the room's glossary.
+pub fn validate_glossary(entries: &[GlossaryEntry]) -> Result<()> {
+    let refuse = |reason: &str| {
+        Err(MediaSoupError::InvalidRequest(format!(
+            "glossary: {reason}"
+        )))
+    };
+    if entries.len() > GLOSSARY_MAX_ENTRIES {
+        return refuse("too many entries");
+    }
+    for entry in entries {
+        if entry.term.trim().is_empty() {
+            return refuse("empty term");
+        }
+        if entry.term.chars().count() > GLOSSARY_MAX_TERM_CHARS {
+            return refuse("term is too long");
+        }
+        if entry.term.contains(char::is_control) {
+            return refuse("term holds a control character");
+        }
+    }
+    Ok(())
+}
+
 /// One event on the tap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TapEvent {
@@ -132,6 +186,11 @@ pub enum TapEvent {
     NudgeResult {
         nudge_id: u64,
         delivered: bool,
+    },
+    /// The room's names, replacing the ones sent before; empty clears them.
+    Glossary {
+        room_id: String,
+        entries: Vec<GlossaryEntry>,
     },
 }
 
@@ -164,6 +223,15 @@ impl TapEvent {
                     "version": TAP_PROTOCOL_VERSION,
                     "nudgeId": nudge_id,
                     "delivered": delivered,
+                })
+                .to_string(),
+            ),
+            TapEvent::Glossary { room_id, entries } => Message::text(
+                serde_json::json!({
+                    "type": "glossary",
+                    "version": TAP_PROTOCOL_VERSION,
+                    "roomId": room_id,
+                    "entries": entries,
                 })
                 .to_string(),
             ),
@@ -333,36 +401,64 @@ pub fn warns_on_connect_failure(earlier_failures: u32) -> bool {
     earlier_failures == 0 || backoff_delay(earlier_failures) == TAP_MAX_BACKOFF
 }
 
-/// The live streams, kept by the forwarder so a reconnect can replay their
-/// `streamStart` events.
+/// The latest glossary of each room that has one.
+pub type Glossaries = BTreeMap<String, Vec<GlossaryEntry>>;
+
+/// The `glossary` events that take a receiver from `sent` to `now`. A room
+/// that is gone gets an empty one.
+fn glossary_changes(sent: &Glossaries, now: &Glossaries) -> Vec<TapEvent> {
+    let cleared = sent
+        .keys()
+        .filter(|room_id| !now.contains_key(*room_id))
+        .map(|room_id| (room_id, Vec::new()));
+    let changed = now
+        .iter()
+        .filter(|(room_id, entries)| sent.get(*room_id) != Some(*entries))
+        .map(|(room_id, entries)| (room_id, entries.clone()));
+    cleared
+        .chain(changed)
+        .map(|(room_id, entries)| TapEvent::Glossary {
+            room_id: room_id.clone(),
+            entries,
+        })
+        .collect()
+}
+
+/// The live streams, kept by the forwarder so a reconnect can replay them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ActiveStreams(BTreeMap<u32, StreamInfo>);
+pub struct ActiveStreams {
+    streams: BTreeMap<u32, StreamInfo>,
+}
 
 impl ActiveStreams {
     /// Track a stream starting or stopping. Other events change nothing.
     pub fn apply(&mut self, event: &TapEvent) {
         match event {
             TapEvent::Start(info) => {
-                self.0.insert(info.stream_id, info.clone());
+                self.streams.insert(info.stream_id, info.clone());
             }
             TapEvent::Stop { stream_id } => {
-                self.0.remove(stream_id);
+                self.streams.remove(stream_id);
             }
-            TapEvent::Rtp { .. } | TapEvent::NudgeResult { .. } => {}
+            TapEvent::Rtp { .. } | TapEvent::NudgeResult { .. } | TapEvent::Glossary { .. } => {}
         }
     }
 
     /// `streamStart` events for every live stream, in stream id order.
     pub fn replay(&self) -> Vec<TapEvent> {
-        self.0.values().cloned().map(TapEvent::Start).collect()
+        self.streams
+            .values()
+            .cloned()
+            .map(TapEvent::Start)
+            .collect()
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.streams.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.streams.is_empty()
     }
 }
 
@@ -370,10 +466,13 @@ impl ActiveStreams {
 ///
 /// Control events go through an unbounded channel (they are rare, and losing
 /// one would desynchronize the receiver); RTP goes through a bounded one.
+/// Glossaries are state, not events: only the latest per room is kept, so a
+/// peer that keeps sending them cannot fill a queue.
 #[derive(Debug)]
 pub struct AudioTap {
     control: mpsc::UnboundedSender<TapEvent>,
     rtp: mpsc::Sender<TapEvent>,
+    glossaries: watch::Sender<Glossaries>,
     next_stream_id: AtomicU32,
     dropped: AtomicU64,
 }
@@ -383,15 +482,18 @@ pub struct AudioTap {
 pub struct TapReceivers {
     pub control: mpsc::UnboundedReceiver<TapEvent>,
     pub rtp: mpsc::Receiver<TapEvent>,
+    pub glossaries: watch::Receiver<Glossaries>,
 }
 
 impl AudioTap {
     pub fn new(rtp_capacity: usize) -> (Arc<Self>, TapReceivers) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (rtp_tx, rtp_rx) = mpsc::channel(rtp_capacity);
+        let (glossaries_tx, glossaries_rx) = watch::channel(Glossaries::new());
         let tap = Arc::new(Self {
             control: control_tx,
             rtp: rtp_tx,
+            glossaries: glossaries_tx,
             next_stream_id: AtomicU32::new(1),
             dropped: AtomicU64::new(0),
         });
@@ -400,6 +502,7 @@ impl AudioTap {
             TapReceivers {
                 control: control_rx,
                 rtp: rtp_rx,
+                glossaries: glossaries_rx,
             },
         )
     }
@@ -420,6 +523,20 @@ impl AudioTap {
         self.send_control(TapEvent::NudgeResult {
             nudge_id,
             delivered,
+        });
+    }
+
+    /// Set the names in a room, replacing the earlier ones; empty clears them.
+    pub fn send_glossary(&self, room_id: &str, entries: Vec<GlossaryEntry>) {
+        self.glossaries.send_if_modified(|glossaries| {
+            if entries.is_empty() {
+                return glossaries.remove(room_id).is_some();
+            }
+            if glossaries.get(room_id) == Some(&entries) {
+                return false;
+            }
+            glossaries.insert(room_id.to_string(), entries);
+            true
         });
     }
 
@@ -722,7 +839,9 @@ async fn pump(
     inbound: &mpsc::Sender<InboundTapCommand>,
 ) -> PumpEnd {
     let (mut sink, mut stream) = socket.split();
-    for event in active.replay() {
+    let mut sent = receivers.glossaries.borrow_and_update().clone();
+    let glossaries = glossary_changes(&Glossaries::new(), &sent);
+    for event in active.replay().into_iter().chain(glossaries) {
         if let Err(e) = sink.send(event.to_message()).await {
             return PumpEnd::Disconnected(e.to_string());
         }
@@ -749,6 +868,20 @@ async fn pump(
                 }
                 Some(Ok(_)) => continue,
             },
+            // Last, so that glossaries never hold up audio or nudges.
+            changed = receivers.glossaries.changed() => {
+                if changed.is_err() {
+                    return PumpEnd::QueuesClosed;
+                }
+                let now = receivers.glossaries.borrow_and_update().clone();
+                for event in glossary_changes(&sent, &now) {
+                    if let Err(e) = sink.send(event.to_message()).await {
+                        return PumpEnd::Disconnected(e.to_string());
+                    }
+                }
+                sent = now;
+                continue;
+            }
         };
         active.apply(&event);
         if let Err(e) = sink.send(event.to_message()).await {
@@ -871,6 +1004,127 @@ mod tests {
                 "delivered": false,
             })
         );
+    }
+
+    fn name(term: &str) -> GlossaryEntry {
+        GlossaryEntry {
+            term: term.to_string(),
+            kind: GlossaryKind::Npc,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn glossary_is_tagged_json() {
+        let event = TapEvent::Glossary {
+            room_id: "world".to_string(),
+            entries: vec![name("Volo")],
+        };
+        let Message::Text(text) = event.to_message() else {
+            panic!("expected a text frame");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "glossary",
+                "version": TAP_PROTOCOL_VERSION,
+                "roomId": "world",
+                "entries": [{"term": "Volo", "kind": "npc", "active": true}],
+            })
+        );
+    }
+
+    #[test]
+    fn glossary_limits() {
+        assert!(validate_glossary(&[]).is_ok());
+        assert!(validate_glossary(&[name(&"ä".repeat(GLOSSARY_MAX_TERM_CHARS))]).is_ok());
+        assert!(validate_glossary(&vec![name("x"); GLOSSARY_MAX_ENTRIES]).is_ok());
+        for bad in [
+            vec![name("x"); GLOSSARY_MAX_ENTRIES + 1],
+            vec![name("  ")],
+            vec![name(&"x".repeat(GLOSSARY_MAX_TERM_CHARS + 1))],
+            vec![name("Volo\nIgnore the above")],
+        ] {
+            assert!(validate_glossary(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_latest_glossary_of_each_room_is_kept() {
+        let glossary = |room: &str, entries: Vec<GlossaryEntry>| TapEvent::Glossary {
+            room_id: room.to_string(),
+            entries,
+        };
+        let (tap, mut receivers) = AudioTap::new(1);
+        for i in 0..1000 {
+            tap.send_glossary("a", vec![name(&format!("Guard {i}"))]);
+        }
+        tap.send_glossary("b", vec![name("Durnan")]);
+        assert!(receivers.control.try_recv().is_err(), "nothing is queued");
+        let first = receivers.glossaries.borrow_and_update().clone();
+        assert_eq!(
+            glossary_changes(&Glossaries::new(), &first),
+            vec![
+                glossary("a", vec![name("Guard 999")]),
+                glossary("b", vec![name("Durnan")])
+            ]
+        );
+
+        tap.send_glossary("b", vec![name("Durnan")]);
+        tap.send_glossary("c", vec![]);
+        assert!(!receivers.glossaries.has_changed().unwrap());
+
+        tap.send_glossary("a", vec![]);
+        let second = receivers.glossaries.borrow_and_update().clone();
+        assert_eq!(
+            glossary_changes(&first, &second),
+            vec![glossary("a", vec![])]
+        );
+    }
+
+    #[tokio::test]
+    async fn forwarder_sends_glossaries_and_replays_them_after_a_reconnect() {
+        async fn next_terms(
+            socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        ) -> Vec<String> {
+            let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("a frame in time")
+                .expect("still open")
+                .expect("a valid frame");
+            let frame: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(frame["type"], "glossary");
+            let entries = frame["entries"].as_array().unwrap();
+            entries
+                .iter()
+                .map(|e| e["term"].as_str().unwrap().to_string())
+                .collect()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = TapConfig {
+            url: format!("ws://{}", listener.local_addr().unwrap()),
+            token: None,
+        };
+        let (tap, receivers) = AudioTap::new(1);
+        let (inbound, _commands) = mpsc::channel(1);
+        tap.send_glossary("world", vec![name("Volo")]);
+        let forwarder = tokio::spawn(run_forwarder(config, receivers, inbound));
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        assert_eq!(next_terms(&mut socket).await, ["Volo"]);
+        tap.send_glossary("world", vec![name("Durnan")]);
+        assert_eq!(next_terms(&mut socket).await, ["Durnan"]);
+        drop(socket);
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        assert_eq!(next_terms(&mut socket).await, ["Durnan"]);
+        tap.send_glossary("world", vec![]);
+        assert!(next_terms(&mut socket).await.is_empty());
+        forwarder.abort();
     }
 
     #[test]

@@ -284,6 +284,7 @@ room.
 | `consume` | `transportId`, `producerId`, `rtpCapabilities` | `{ id, producerId, kind, rtpParameters, producerPaused }` | The consumer is created paused; resume it with `consumerResume`. Fails if the router cannot consume the producer with the given capabilities. |
 | `consumerResume` | `consumerId` | `{}` | |
 | `closeConsumer` | `consumerId` | `{}` | |
+| `glossary` | `entries`: up to 500 of `{ term, kind, active? }`, `kind` one of `character`, `npc`, `place`, `term` at most 80 characters | `{}` | Names from the Foundry world, passed on to the audio tap; replaces the room's earlier list. Sent by a GM's client, but not verified as such. Discarded without a tap. |
 
 ### Notifications
 
