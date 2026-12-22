@@ -91,7 +91,7 @@ real media flow, which only the e2e tiers prove.
   render, so the client must re-render by itself when remote tracks arrive,
   change or go away. A tile check asserts the `<video>` holds the client's
   stream for that user (not the local capture), is playing, its clock
-  advances, and its pixels (drawn to a canvas) are neither uniform (black
+  advances, and its pixels (drawn to a canvas) are neither blank (black
   frames from a disabled track) nor frozen. Audio checks compare
   `inbound-rtp` `totalAudioEnergy` too: Chromium's fake microphone beeps, and
   a disabled track sends silence at the same packet rate.

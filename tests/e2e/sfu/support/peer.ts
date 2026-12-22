@@ -50,11 +50,15 @@ export interface InboundCounters {
   totalSamplesDuration: number;
 }
 
-/** A user's tile frame as luma (see `frame()` in the host stub). */
+/** A user's tile frame (see `frame()` in the host stub). */
 export interface Frame {
   mean: number;
   std: number;
   luma: number[];
+  /** Red, green and blue of every pixel, flat. */
+  rgb: number[];
+  /** Mean distance of the pixels from grey: 0 for a black, grey or white frame. */
+  colour: number;
   currentTime: number;
 }
 
@@ -272,14 +276,15 @@ export class Peer {
   }
 
   /**
-   * The tile shows real camera pictures: not a uniform (black) frame, and
-   * the picture changes over time. Chromium's fake camera draws a moving
-   * pattern; a disabled video track sends black frames that still decode.
+   * The tile shows real camera pictures: a pattern or a colour rather than a
+   * black frame, and it changes over time. A disabled video track sends black
+   * frames that still decode.
    */
   async expectVideoContent(userId: string): Promise<void> {
+    const notBlank = (frame: Frame | null) => Math.max(frame?.std ?? 0, frame?.colour ?? 0);
     await expect
-      .poll(async () => (await this.frame(userId))?.std ?? 0, {
-        message: `${this.user}: ${userId}'s tile shows a non-uniform picture (luma std-dev)`,
+      .poll(async () => notBlank(await this.frame(userId)), {
+        message: `${this.user}: ${userId}'s tile shows a pattern or a colour`,
         timeout: 15_000,
       })
       .toBeGreaterThan(8);
@@ -290,10 +295,10 @@ export class Peer {
     expect(second, `${userId}'s tile still has a frame`).not.toBeNull();
     if (!first || !second) return;
     const diff =
-      first.luma.reduce((acc, y, i) => acc + Math.abs(y - (second.luma[i] ?? 0)), 0) /
-      first.luma.length;
-    expect(diff, `${userId}'s picture changes between frames (mean |Δluma|)`).toBeGreaterThan(0.5);
-    expect(second.std, `${userId}'s later frame is not uniform`).toBeGreaterThan(8);
+      first.rgb.reduce((acc, value, i) => acc + Math.abs(value - (second.rgb[i] ?? 0)), 0) /
+      first.rgb.length;
+    expect(diff, `${userId}'s picture changes between frames (mean |Δrgb|)`).toBeGreaterThan(0.5);
+    expect(notBlank(second), `${userId}'s later frame is not blank`).toBeGreaterThan(8);
   }
 
   /**
