@@ -29,7 +29,8 @@ bun install
 | `just check` | typecheck + build + lint (biome) + unit tests |
 | `just format` | biome auto-format and auto-fix |
 | `just server-check` | `cargo fmt --check`, `clippy -D warnings`, `cargo test` |
-| `just test-e2e` | builds the bundle and the SFU, then the Playwright SFU e2e suite |
+| `just test-e2e` | builds the bundle and the SFU, then the Playwright SFU e2e suite in Chromium (`just test-e2e firefox` or `webkit` for the others) |
+| `just load-test` | builds the same, then measures the SFU under load (Linux) |
 
 `just check` is the gate before every push. Run `just server-check` as well
 when you touch `server/`.

@@ -7,6 +7,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
@@ -24,9 +25,13 @@ export interface SfuOptions {
   rtcMaxPort: number;
   /** Log file name under test-results/e2e-logs/. */
   logName: string;
+  /** Extra environment variables, applied last. */
+  env?: Record<string, string>;
 }
 
 export interface SfuHandle {
+  /** The server process; the mediasoup workers are threads inside it. */
+  readonly pid: number;
   readonly port: number;
   readonly url: string;
   readonly token: string;
@@ -37,6 +42,16 @@ export interface SfuHandle {
   kill(): Promise<void>;
   /** Start a new server process with the same port, token and RTC range. */
   restart(): Promise<SfuHandle>;
+}
+
+/**
+ * The address media runs on: this host's own IPv4 address, because Firefox's
+ * ICE never connects to an SFU announced as 127.0.0.1. Signaling stays on
+ * loopback. Without a network interface, 127.0.0.1 still serves Chromium.
+ */
+function mediaAddress(): string {
+  const addresses = Object.values(os.networkInterfaces()).flatMap((list) => list ?? []);
+  return addresses.find((a) => a.family === 'IPv4' && !a.internal)?.address ?? '127.0.0.1';
 }
 
 /** Ask the OS for a free TCP port on 127.0.0.1. */
@@ -103,6 +118,7 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
         '`cd server && cargo build --release` (or `just server-build`).',
     );
   }
+  const mediaIp = mediaAddress();
   const port = options.port ?? (await freePort());
   mkdirSync(LOG_DIR, { recursive: true });
   const logFile = path.join(LOG_DIR, `${options.logName}.log`);
@@ -114,13 +130,14 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
     env: {
       ...process.env,
       MEDIASOUP_LISTEN_ADDR: `127.0.0.1:${port}`,
-      MEDIASOUP_LISTEN_IP: '127.0.0.1',
-      MEDIASOUP_ANNOUNCED_IP: '127.0.0.1',
+      MEDIASOUP_LISTEN_IP: mediaIp,
+      MEDIASOUP_ANNOUNCED_IP: mediaIp,
       MEDIASOUP_RTC_MIN_PORT: String(options.rtcMinPort),
       MEDIASOUP_RTC_MAX_PORT: String(options.rtcMaxPort),
       MEDIASOUP_AUTH_TOKEN: options.token,
       MEDIASOUP_NUM_WORKERS: '1',
       RUST_LOG: process.env.RUST_LOG ?? 'info',
+      ...options.env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -152,7 +169,9 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
     clearTimeout(timer);
   };
 
+  if (child.pid === undefined) throw new Error('SFU process has no pid.');
   return {
+    pid: child.pid,
     port,
     url: `ws://127.0.0.1:${port}`,
     token: options.token,
@@ -161,8 +180,6 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
     kill: () => terminate('SIGKILL'),
     restart: async () => {
       await terminate('SIGKILL');
-      // The mediasoup worker child may hold the RTC ports briefly after the
-      // parent dies; the new worker binds from the same range.
       return startSfu({ ...options, port });
     },
   };
