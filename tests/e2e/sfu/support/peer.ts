@@ -333,6 +333,25 @@ export class Peer {
     await this.expectVideoContent(userId);
   }
 
+  /** Raw WebRTC stats of both transports, for the log of a failed test. */
+  webrtcStats(): Promise<string> {
+    return this.page.evaluate(async () => {
+      const t = window.game.webrtc.client.transport;
+      const wanted = /^(inbound-rtp|outbound-rtp|remote-inbound-rtp|media-source|codec)$/;
+      const lines: string[] = [];
+      for (const [name, transport] of [
+        ['send', t.sendTransport],
+        ['recv', t.recvTransport],
+      ]) {
+        if (!transport || transport.closed) continue;
+        for (const stat of (await transport.getStats()).values()) {
+          if (wanted.test(stat.type)) lines.push(`${name} ${JSON.stringify(stat)}`);
+        }
+      }
+      return lines.join('\n');
+    });
+  }
+
   async close(): Promise<void> {
     await this.context.close();
   }
@@ -403,7 +422,8 @@ export const test = base.extend<{ peers: PeerFactory }>({
         .join(' ')
         .replace(/[^a-z0-9]+/gi, '-');
       for (const peer of opened) {
-        const body = peer.logs.join('\n');
+        const stats = await peer.webrtcStats().catch((error) => `no WebRTC stats: ${error}`);
+        const body = [...peer.logs, stats].join('\n');
         await testInfo.attach(`console-${peer.user}.log`, { body, contentType: 'text/plain' });
         appendFileSync(
           path.join(LOG_DIR, `failed-${slug}-r${testInfo.retry}-${peer.user}.log`),
