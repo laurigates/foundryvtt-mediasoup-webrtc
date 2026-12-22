@@ -1385,7 +1385,7 @@ mod tests {
 
     #[test]
     fn glossary_request_reaches_the_tap() {
-        use crate::tap::{AudioTap, TapEvent};
+        use crate::tap::AudioTap;
         let request = |entries: serde_json::Value| {
             IncomingMessage::parse(
                 &serde_json::json!({"type": "glossary", "entries": entries}).to_string(),
@@ -1395,11 +1395,9 @@ mod tests {
         let (tap, mut receivers) = AudioTap::new(1);
         let good = request(serde_json::json!([{"term": "Volo", "kind": "npc"}]));
         super::handle_glossary(Some(&tap), &good, "world").expect("accepted");
-        let Ok(TapEvent::Glossary { room_id, entries }) = receivers.control.try_recv() else {
-            panic!("expected a glossary event");
-        };
-        assert_eq!((room_id.as_str(), entries.len()), ("world", 1));
-        assert!(!entries[0].active);
+        let sent = receivers.glossaries.borrow_and_update().clone();
+        assert_eq!(sent["world"][0].term, "Volo");
+        assert!(!sent["world"][0].active);
 
         super::handle_glossary(None, &good, "world").expect("ignored without a tap");
         for bad in [
@@ -1410,7 +1408,7 @@ mod tests {
         ] {
             assert!(super::handle_glossary(Some(&tap), &request(bad), "world").is_err());
         }
-        assert!(receivers.control.try_recv().is_err());
+        assert!(!receivers.glossaries.has_changed().expect("open"));
     }
 
     /// Every nudge is answered on the tap, and the task does not keep the tap

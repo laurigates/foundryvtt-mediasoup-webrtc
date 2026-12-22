@@ -153,8 +153,9 @@ frame ignores it. It carries the live half of the scribe's glossary
   the limits (500 entries, 80 characters each, no control characters) and
   forwards it.
 - Each frame replaces the room's earlier list; an empty one clears it, which
-  the server also sends when the room empties. The forwarder replays the latest
-  list of each room after a reconnect.
+  the server also sends when the room empties. The server keeps only the latest
+  list of each room, so lists that change faster than the tap can send them are
+  skipped, not queued. After a reconnect it sends the latest ones again.
 - `kind` is `character`, `npc` or `place`. `active` marks names in the active
   scene.
 - **Only names players can already see are sent**, because the scribe's phone
