@@ -37,6 +37,7 @@ jobs:
           # the Linux build has a different one (GStreamer).
           - browser: webkit
             os: macos-latest
+            args: probe
           - browser: webkit
             os: ubuntu-latest
     # An uncached mediasoup-sys build takes ~12 min; the suite stops itself
@@ -74,7 +75,7 @@ jobs:
         run: bunx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Run e2e suite
-        run: bun run test:e2e --project ${{ matrix.browser }}-sfu
+        run: bun run test:e2e --project ${{ matrix.browser }}-sfu ${{ matrix.args }}
 
       - name: Upload Playwright report and SFU logs
         if: failure() || cancelled()

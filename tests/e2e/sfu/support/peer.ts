@@ -337,13 +337,15 @@ export class Peer {
   webrtcStats(): Promise<string> {
     return this.page.evaluate(async () => {
       const t = window.game.webrtc.client.transport;
-      const wanted = /^(inbound-rtp|outbound-rtp|remote-inbound-rtp|media-source|codec)$/;
+      const wanted =
+        /^(inbound-rtp|outbound-rtp|remote-inbound-rtp|media-source|codec|transport|candidate-pair|local-candidate|remote-candidate)$/;
       const lines: string[] = [];
       for (const [name, transport] of [
         ['send', t.sendTransport],
         ['recv', t.recvTransport],
       ]) {
         if (!transport || transport.closed) continue;
+        lines.push(`${name} transport: ${transport.connectionState}`);
         for (const stat of (await transport.getStats()).values()) {
           if (wanted.test(stat.type)) lines.push(`${name} ${JSON.stringify(stat)}`);
         }
