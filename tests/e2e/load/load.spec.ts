@@ -12,7 +12,7 @@
  */
 
 import { type Browser, expect, test } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startSite } from '../sfu/global-setup.js';
@@ -44,6 +44,7 @@ const SAMPLE_MS = Number(process.env.LOAD_SECONDS ?? 20) * 1000;
 const WORKERS = process.env.LOAD_WORKERS ?? '1';
 /** WebRTC sockets of one Chromium share a process, so spread the peers. */
 const PEERS_PER_BROWSER = 4;
+/** Also the config's `outputDir`, so Playwright empties it before each run. */
 const OUT_DIR = path.join(REPO_ROOT, 'test-results/load');
 
 /** Cumulative counters of one peer. */
@@ -53,6 +54,8 @@ interface Counters {
   received: number;
   lost: number;
   bytesReceived: number;
+  /** Bytes received per stream, by stats id. */
+  streams: Record<string, number>;
   bytesSent: number;
   videoStreams: number;
   framesDecoded: number;
@@ -111,6 +114,7 @@ function counters(peer: Peer): Promise<Counters> {
       received: 0,
       lost: 0,
       bytesReceived: 0,
+      streams: {} as Record<string, number>,
       bytesSent: 0,
       videoStreams: 0,
       framesDecoded: 0,
@@ -126,6 +130,7 @@ function counters(peer: Peer): Promise<Counters> {
         total.received += s.packetsReceived ?? 0;
         total.lost += s.packetsLost ?? 0;
         total.bytesReceived += s.bytesReceived ?? 0;
+        total.streams[s.id] = s.bytesReceived ?? 0;
         total.jitter = Math.max(total.jitter, s.jitter ?? 0);
         if (s.kind === 'video') {
           total.videoStreams += 1;
@@ -169,6 +174,15 @@ async function sample(sfu: SfuHandle, step: Step, peers: Peer[]): Promise<Result
   const load = finish();
   const after = await Promise.all(peers.map(counters));
   const framesAfter = await sentFrames(peers);
+
+  // A total hides a peer that receives nothing, so check every stream.
+  const flowing = after.map((b, i) => {
+    const start = (before[i] as Counters).streams;
+    return Object.entries(b.streams).filter(([id, bytes]) => bytes > (start[id] ?? 0)).length;
+  });
+  expect(flowing, 'streams that carry media, per peer').toEqual(
+    peers.map(() => (step.peers - 1) * 2),
+  );
 
   const deltas = after.map((b, i) => {
     const a = before[i] as Counters;
@@ -226,7 +240,12 @@ function markdown(results: Result[]): string {
   ].join('\n');
 }
 
-const results: Result[] = [];
+/**
+ * One file per step: Playwright starts a new worker after a failed step, so
+ * results kept in memory would lose the steps before it.
+ */
+const stepFile = (step: Step) => path.join(OUT_DIR, `${step.rooms}x${step.peers}.json`);
+
 const hardware = `${os.cpus()[0]?.model ?? 'unknown CPU'}, ${os.cpus().length} CPUs, ${(os.totalmem() / 2 ** 30).toFixed(0)} GiB`;
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -237,8 +256,10 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await site?.close();
+  const results = STEPS.map(stepFile)
+    .filter((file) => existsSync(file))
+    .map((file) => JSON.parse(readFileSync(file, 'utf8')) as Result);
   if (results.length === 0) return;
-  mkdirSync(OUT_DIR, { recursive: true });
   const table = markdown(results);
   writeFileSync(path.join(OUT_DIR, 'results.md'), `${hardware}\n\n${table}\n`);
   writeFileSync(path.join(OUT_DIR, 'results.json'), JSON.stringify({ hardware, results }, null, 2));
@@ -292,9 +313,9 @@ for (const step of STEPS) {
 
       await new Promise((resolve) => setTimeout(resolve, WARMUP_MS));
       const result = await sample(sfu, step, peers);
-      results.push(result);
+      mkdirSync(OUT_DIR, { recursive: true });
+      writeFileSync(stepFile(step), JSON.stringify(result, null, 2));
       console.log(markdown([result]).split('\n').at(-1));
-      expect(result.outMbps, 'media flows').toBeGreaterThan(0);
     } finally {
       await Promise.all(peers.map((peer) => peer.close().catch(() => {})));
       await Promise.all(browsers.slice(1).map((b) => b.close().catch(() => {})));
