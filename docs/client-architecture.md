@@ -28,7 +28,7 @@ v13 is the minimum supported version.
 | `connect()` | Reads `mediaSoupServerUrl` / `mediaSoupAuthToken`, validates the URL, joins the room `game.world.id` as `game.user.id`, captures local media from the AVSettings devices and starts producing. Returns `false` on a bad URL, a failed connection or a superseded attempt. |
 | `disconnect()` | Closes the SFU connection, stops the local tracks, drops the remote streams. |
 | `getAudioSinks()`, `getAudioSources()`, `getVideoSources()` | `navigator.mediaDevices.enumerateDevices()`, filtered by kind, as `{deviceId: label}`. |
-| `getConnectedUsers()` | The local user; while connected or reconnecting, also every active Foundry user (a tile even without media). |
+| `getConnectedUsers()` | The local user; while connected or reconnecting, also every active Foundry user in the SFU room (a tile even without media). Headless Socket.IO clients never join the room, so they get no tile. With an SFU that does not report the room, every active user. |
 | `getMediaStreamForUser(userId)` | The local stream, or the remote user's stream of consumed tracks. |
 | `getLevelsStreamForUser(userId)` | An audio-only stream for level detection; locally a clone of the mic track, so a paused producer does not silence voice activation. |
 | `isAudioEnabled()`, `isVideoEnabled()` | Whether a local audio / video track was captured, or was released only because the user muted / hid it (core would otherwise refuse to unmute / show). |
@@ -68,11 +68,12 @@ logged without stopping the others. The event map is
 | `stateChanged` | `StateChange` | The connection state changed. |
 | `transportStateChanged` | `TransportStateChange` | The current send or recv transport's `connectionstatechange` fired. |
 | `localTrackEnded` | `LocalTrackEnded` | A produced local track ended (device removed), or a wanted track was found ended when re-producing after a reconnect. |
+| `roomUsersChanged` | none | `roomUserIds` (the other users in the SFU room) changed. |
 | `reconnecting` | `ReconnectScheduled` | A reconnect attempt was scheduled by the backoff loop. |
 | `iceRestart` | `IceRestartStarted` | An ICE restart started on a transport. |
 
 `MediaSoupAVClient` subscribes to `consumerAdded`, `consumerUpdated`,
-`consumerRemoved`, `stateChanged` and `localTrackEnded`. The other three are
+`consumerRemoved`, `roomUsersChanged`, `stateChanged` and `localTrackEnded`. The other three are
 for diagnostics and tests.
 
 ### Payload types

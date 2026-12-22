@@ -123,6 +123,9 @@ real media flow, which only the e2e tiers prove.
   decoded audio energy stays flat or grows), the local track follows, voice
   detection is re-armed on an enabled levels stream when switching to voice
   activation, and the local speaking indicator is restored after re-arming.
+- `tiles.spec.ts`: a player with no devices gets a camera tile until they
+  leave the SFU room; an active user who never joins it (a headless Socket.IO
+  client) gets none.
 - `reconnect.spec.ts`: a dedicated SFU (RTC ports 40100-40149) is killed
   mid-session and restarted; both clients reconnect by themselves, get fresh
   consumers, and media flows again.
