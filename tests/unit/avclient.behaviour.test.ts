@@ -476,6 +476,64 @@ describe('remote users', () => {
     expect(client.getConnectedUsers().sort()).toEqual([LOCAL_USER_ID, REMOTE_USER_ID]);
   });
 
+  describe('camera tiles follow the SFU room, not the active users (#188)', () => {
+    it('a headless active user gets no tile; a player without media does, until they leave', async () => {
+      const { master, client } = av();
+      await master.connect();
+      // REMOTE_USER_ID is active in Foundry but not in the SFU room.
+      expect(env.game.users.get(REMOTE_USER_ID)?.active).toBe(true);
+      expect(client.getConnectedUsers()).toEqual([LOCAL_USER_ID]);
+
+      master.render?.mockClear();
+      const remote = await remotePeer();
+      await until(() => client.getConnectedUsers().includes(REMOTE_USER_ID));
+      expect(sfu.producersOf(REMOTE_USER_ID)).toHaveLength(0);
+      await until(() => (master.render?.mock.calls.length ?? 0) > 0);
+
+      master.render?.mockClear();
+      remote.disconnect();
+      await until(() => !client.getConnectedUsers().includes(REMOTE_USER_ID));
+      await until(() => (master.render?.mock.calls.length ?? 0) > 0);
+    });
+
+    it('a player already in the room without media has a tile right after connecting', async () => {
+      await remotePeer();
+      const { master, client } = av();
+      await master.connect();
+      expect(client.getConnectedUsers().sort()).toEqual([LOCAL_USER_ID, REMOTE_USER_ID]);
+    });
+
+    it('a user in the room who is not active in Foundry gets no tile', async () => {
+      const { core } = createCore({ sfu, userId: 'unknown-user' });
+      cleanup.push(() => core.disconnect());
+      await core.connect();
+      const { master, client } = av();
+      await master.connect();
+      expect(client.transport.roomUserIds?.has('unknown-user')).toBe(true);
+      expect(client.getConnectedUsers()).toEqual([LOCAL_USER_ID]);
+    });
+
+    it('tiles stay through a reconnect, and users who left meanwhile are dropped after it', async () => {
+      const remote = await remotePeer();
+      const { master, client } = av();
+      await master.connect();
+      sfu.lastSocket.serverClose(1006);
+      expect(client.transport.isReconnecting).toBe(true);
+      expect(client.getConnectedUsers()).toContain(REMOTE_USER_ID);
+      remote.disconnect();
+      await until(() => client.isConnected);
+      expect(client.getConnectedUsers()).toEqual([LOCAL_USER_ID]);
+    });
+
+    it('an SFU that does not report the room falls back to a tile per active user', async () => {
+      sfu = new FakeSfu({ token: TOKEN, withoutPresence: true });
+      const { master, client } = av();
+      await master.connect();
+      expect(client.transport.roomUserIds).toBeNull();
+      expect(client.getConnectedUsers().sort()).toEqual([LOCAL_USER_ID, REMOTE_USER_ID]);
+    });
+  });
+
   it('re-renders through AVMaster#render when remote tracks arrive', async () => {
     const { master } = av();
     expect(master.render).toBeTypeOf('function');

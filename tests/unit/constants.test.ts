@@ -118,6 +118,8 @@ describe('signaling message-type contract', () => {
       CONSUME: 'consume',
       CONSUMER_RESUME: 'consumerResume',
       CLOSE_CONSUMER: 'closeConsumer',
+      PEER_JOINED: 'peerJoined',
+      PEER_LEFT: 'peerLeft',
       NEW_PRODUCER: 'newProducer',
       PRODUCER_CLOSED: 'producerClosed',
       PRODUCER_PAUSED: 'producerPaused',
