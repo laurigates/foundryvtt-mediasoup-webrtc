@@ -50,6 +50,8 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: server
+          # The build is the slow part; keep it when only a test fails.
+          cache-on-failure: true
       - name: Build SFU (release)
         working-directory: server
         run: cargo build --release

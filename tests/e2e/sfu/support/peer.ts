@@ -353,10 +353,15 @@ export async function openPeer(
   if (!baseUrl) throw new Error('E2E_BASE_URL is not set; is the global setup running?');
   // Playwright's Firefox does not know these permission names; it is granted by
   // the preferences in playwright.config.ts.
-  const firefox = browser.browserType().name() === 'firefox';
-  const context = await browser.newContext(
-    firefox ? {} : { permissions: ['camera', 'microphone'] },
+  const engine = browser.browserType().name();
+  // WebKit lets one page of a browser capture at a time and mutes the others,
+  // so there every peer gets its own browser, as players have.
+  const own = engine === 'webkit' ? await browser.browserType().launch() : undefined;
+  const context = await (own ?? browser).newContext(
+    engine === 'firefox' ? {} : { permissions: ['camera', 'microphone'] },
   );
+  // `Peer#close` closes the context; its browser goes with it.
+  if (own) context.once('close', () => void own.close());
   if (options.initScript) await context.addInitScript(options.initScript);
   const page = await context.newPage();
   const peer = new Peer(options.user, context, page);
