@@ -767,8 +767,9 @@ function tile(userId) {
 }
 
 /**
- * The tile's current frame scaled to 64x48 and reduced to luma. A disabled
- * camera sends uniform black; Chromium's fake camera draws a moving pattern.
+ * The tile's current frame scaled to 64x48. A disabled camera sends uniform
+ * black; the fake cameras of Chromium and WebKit draw a moving pattern, and
+ * Firefox's fills the frame with one colour that keeps changing.
  */
 const lumaCanvas = document.createElement('canvas');
 function frame(userId) {
@@ -780,12 +781,17 @@ function frame(userId) {
   ctx.drawImage(video, 0, 0, 64, 48);
   const rgba = ctx.getImageData(0, 0, 64, 48).data;
   const luma = [];
+  const rgb = [];
+  let colour = 0;
   for (let i = 0; i < rgba.length; i += 4) {
     luma.push(Math.round(0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]));
+    const pixel = [rgba[i], rgba[i + 1], rgba[i + 2]];
+    rgb.push(...pixel);
+    colour += Math.max(...pixel) - Math.min(...pixel);
   }
   const mean = luma.reduce((a, y) => a + y, 0) / luma.length;
   const std = Math.sqrt(luma.reduce((a, y) => a + (y - mean) ** 2, 0) / luma.length);
-  return { mean, std, luma, currentTime: video.currentTime };
+  return { mean, std, luma, rgb, colour: colour / luma.length, currentTime: video.currentTime };
 }
 
 Object.assign(e2e, {

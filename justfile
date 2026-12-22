@@ -32,10 +32,15 @@ test:
 server-build:
     cd server && cargo build --release
 
-# Run the Playwright SFU e2e suite: the real bundle in Chromium (fake camera/mic) against the
-# real SFU. Builds the bundle and the server first. PW_CHROMIUM_PATH overrides the browser.
-test-e2e: build server-build
-    bun run test:e2e
+# Builds the bundle and the server first. PW_CHROMIUM_PATH overrides the Chromium binary.
+# Run the SFU e2e suite in chromium, firefox or webkit (fake camera/mic, real bundle and SFU).
+test-e2e browser="chromium": build server-build
+    bun run test:e2e --project={{browser}}-sfu
+
+# Linux only; steps is a comma list of <peers> or <rooms>x<peers>. See tests/README.md.
+# Load a local SFU with rooms of real peers; print CPU, memory and quality per step.
+load-test steps="2,4,6,8,10": build server-build
+    LOAD_STEPS={{steps}} bunx playwright test -c playwright.load.config.ts
 
 # Typecheck + build + lint + test — the local CI gate for the module.
 check: typecheck build lint test
