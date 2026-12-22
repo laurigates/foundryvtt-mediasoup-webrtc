@@ -137,3 +137,31 @@ so the module escapes it before it reaches HTML.
 
 `toUserId`, like `userId` in `streamStart`, is the client-supplied Foundry
 user id, so the same caveat under Negative applies.
+
+## Tap protocol v1: glossary
+
+Added 2026-12-22; no version bump, since a receiver that does not know the
+frame ignores it. It carries the live half of the scribe's glossary
+(ADR-0001 in `foundryvtt-session-scribe`), so the scribe needs no Foundry login.
+
+```json
+{"type":"glossary","version":1,"roomId":"waterdeep","entries":[{"term":"Volo","kind":"npc","active":true}]}
+```
+
+- A GM's client sends the signaling request `glossary` when it connects and,
+  debounced, when actors, tokens or scenes change the list. The server checks
+  the limits (500 entries, 80 characters each, no control characters) and
+  forwards it.
+- Each frame replaces the room's earlier list; an empty one clears it, which
+  the server also sends when the room empties. The forwarder replays the latest
+  list of each room after a reconnect.
+- `kind` is `character`, `npc` or `place`. `active` marks names in the active
+  scene.
+- **Only names players can already see are sent**, because the scribe's phone
+  page is read by a player: actors on which a player has at least Limited
+  ownership, tokens in the active scene that are not hidden and whose nameplate
+  everyone can see (always or on hover), and scenes in the navigation bar, by
+  their navigation name.
+- The server does not know who is a GM and accepts the list from any
+  authenticated peer. A player could send false names; the effect is limited to
+  spelling.

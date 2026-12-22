@@ -7,7 +7,8 @@ use crate::room::{
 };
 use crate::signaling::*;
 use crate::tap::{
-    AudioTap, InboundTapCommand, TAP_INBOUND_QUEUE_CAPACITY, TAP_RTP_QUEUE_CAPACITY, run_forwarder,
+    AudioTap, GlossaryEntry, InboundTapCommand, TAP_INBOUND_QUEUE_CAPACITY, TAP_RTP_QUEUE_CAPACITY,
+    run_forwarder, validate_glossary,
 };
 use dashmap::DashMap;
 use futures_util::stream::SplitStream;
@@ -101,6 +102,24 @@ fn required_str<'a>(message: &'a IncomingMessage, field: &str) -> Result<&'a str
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| MediaSoupError::InvalidRequest(format!("Missing {field}")))
+}
+
+/// Handle glossary: names from the Foundry world, passed on to the tap.
+/// Accepted from any peer, because the server does not know who is a GM; the
+/// names only help spelling. Checked and then discarded without a tap.
+fn handle_glossary(
+    tap: Option<&AudioTap>,
+    message: &IncomingMessage,
+    room_id: &str,
+) -> Result<Value> {
+    let entries = message.payload.get("entries").cloned().unwrap_or_default();
+    let entries: Vec<GlossaryEntry> = serde_json::from_value(entries)?;
+    validate_glossary(&entries)?;
+    if let Some(tap) = tap {
+        debug!("Glossary for room {}: {} names", room_id, entries.len());
+        tap.send_glossary(room_id, entries);
+    }
+    Ok(serde_json::json!({}))
 }
 
 /// Extract the room id from an `authenticate` frame. Absent or `null` means
@@ -883,6 +902,7 @@ impl MediaSoupServer {
             "closeConsumer" => self.handle_close_consumer(&message, peer, room),
             "pauseProducer" => self.handle_pause_producer(&message, peer).await,
             "resumeProducer" => self.handle_resume_producer(&message, peer).await,
+            "glossary" => handle_glossary(self.tap.as_deref(), &message, &room.id),
             other => Err(MediaSoupError::InvalidRequest(format!(
                 "Unknown method: {other}"
             ))),
@@ -1192,6 +1212,9 @@ impl MediaSoupServer {
             .is_some()
         {
             info!("Removed empty room {} (router released)", room_id);
+            if let Some(tap) = &self.tap {
+                tap.send_glossary(room_id, Vec::new());
+            }
         }
     }
 }
@@ -1358,6 +1381,36 @@ mod tests {
         assert_eq!(deliver_inbound(&rooms, nudge("other-world", "user-a")), 0);
         assert_eq!(deliver_inbound(&rooms, nudge("world", "nobody")), 0);
         assert!(rx_a.try_recv().is_err());
+    }
+
+    #[test]
+    fn glossary_request_reaches_the_tap() {
+        use crate::tap::{AudioTap, TapEvent};
+        let request = |entries: serde_json::Value| {
+            IncomingMessage::parse(
+                &serde_json::json!({"type": "glossary", "entries": entries}).to_string(),
+            )
+            .expect("valid frame")
+        };
+        let (tap, mut receivers) = AudioTap::new(1);
+        let good = request(serde_json::json!([{"term": "Volo", "kind": "npc"}]));
+        super::handle_glossary(Some(&tap), &good, "world").expect("accepted");
+        let Ok(TapEvent::Glossary { room_id, entries }) = receivers.control.try_recv() else {
+            panic!("expected a glossary event");
+        };
+        assert_eq!((room_id.as_str(), entries.len()), ("world", 1));
+        assert!(!entries[0].active);
+
+        super::handle_glossary(None, &good, "world").expect("ignored without a tap");
+        for bad in [
+            serde_json::json!([{"term": " ", "kind": "npc"}]),
+            serde_json::json!([{"term": "Volo", "kind": "god"}]),
+            serde_json::json!("Volo"),
+            serde_json::Value::Null,
+        ] {
+            assert!(super::handle_glossary(Some(&tap), &request(bad), "world").is_err());
+        }
+        assert!(receivers.control.try_recv().is_err());
     }
 
     /// Every nudge is answered on the tap, and the task does not keep the tap

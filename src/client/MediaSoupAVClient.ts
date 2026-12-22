@@ -32,6 +32,7 @@ import {
   type StateChange,
   validateServerUrl,
 } from './MediaSoupVTTClient.js';
+import { GlossaryPublisher } from './worldGlossary.js';
 
 /** Value of `client.audioSrc` / `client.videoSrc` that turns a device off. */
 const DISABLED_SOURCE = 'disabled';
@@ -224,6 +225,8 @@ export class MediaSoupAVClient extends foundry.av.AVClient {
         this.#onUserConnected(user, connected),
       );
       this.#unsubscribe.push(() => Hooks.off('userConnected', hookId));
+      const glossary = new GlossaryPublisher(this.transport);
+      this.#unsubscribe.push(() => glossary.close());
     }
   }
 

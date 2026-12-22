@@ -12,7 +12,8 @@
 //! # Tap protocol v1
 //!
 //! - Text frame: JSON control event, `streamStart` or `streamStop`, or
-//!   `nudgeResult`, the answer to an inbound `nudge`.
+//!   `nudgeResult`, the answer to an inbound `nudge`, or `glossary`, the names
+//!   a GM's client reported for a room.
 //! - Binary frame: 4-byte big-endian stream id, then one RTP packet as the
 //!   consumer emitted it.
 //!
@@ -60,6 +61,12 @@ pub const NUDGE_MAX_TEXT_CHARS: usize = 280;
 
 /// Longest nudge sender name, in characters.
 pub const NUDGE_MAX_FROM_CHARS: usize = 128;
+
+/// Most names one `glossary` request may carry.
+pub const GLOSSARY_MAX_ENTRIES: usize = 500;
+
+/// Longest glossary name, in characters.
+pub const GLOSSARY_MAX_TERM_CHARS: usize = 80;
 
 /// Where the tap sends audio (`MEDIASOUP_TAP_URL`, `MEDIASOUP_TAP_TOKEN`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +124,53 @@ pub struct StreamInfo {
     pub payload_type: u8,
 }
 
+/// What a glossary name stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GlossaryKind {
+    Character,
+    Npc,
+    Place,
+}
+
+/// One name from the Foundry world, to help the transcriber spell it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlossaryEntry {
+    pub term: String,
+    pub kind: GlossaryKind,
+    /// Part of the scene being played.
+    #[serde(default)]
+    pub active: bool,
+}
+
+/// Check the entries of a `glossary` request: at most
+/// [`GLOSSARY_MAX_ENTRIES`], each `term` non-blank, free of control characters
+/// and at most [`GLOSSARY_MAX_TERM_CHARS`] characters. An empty list is valid
+/// and clears the room's glossary.
+pub fn validate_glossary(entries: &[GlossaryEntry]) -> Result<()> {
+    let refuse = |reason: &str| {
+        Err(MediaSoupError::InvalidRequest(format!(
+            "glossary: {reason}"
+        )))
+    };
+    if entries.len() > GLOSSARY_MAX_ENTRIES {
+        return refuse("too many entries");
+    }
+    for entry in entries {
+        if entry.term.trim().is_empty() {
+            return refuse("empty term");
+        }
+        if entry.term.chars().count() > GLOSSARY_MAX_TERM_CHARS {
+            return refuse("term is too long");
+        }
+        if entry.term.contains(char::is_control) {
+            return refuse("term holds a control character");
+        }
+    }
+    Ok(())
+}
+
 /// One event on the tap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TapEvent {
@@ -132,6 +186,11 @@ pub enum TapEvent {
     NudgeResult {
         nudge_id: u64,
         delivered: bool,
+    },
+    /// The room's names, replacing the ones sent before; empty clears them.
+    Glossary {
+        room_id: String,
+        entries: Vec<GlossaryEntry>,
     },
 }
 
@@ -164,6 +223,15 @@ impl TapEvent {
                     "version": TAP_PROTOCOL_VERSION,
                     "nudgeId": nudge_id,
                     "delivered": delivered,
+                })
+                .to_string(),
+            ),
+            TapEvent::Glossary { room_id, entries } => Message::text(
+                serde_json::json!({
+                    "type": "glossary",
+                    "version": TAP_PROTOCOL_VERSION,
+                    "roomId": room_id,
+                    "entries": entries,
                 })
                 .to_string(),
             ),
@@ -333,36 +401,56 @@ pub fn warns_on_connect_failure(earlier_failures: u32) -> bool {
     earlier_failures == 0 || backoff_delay(earlier_failures) == TAP_MAX_BACKOFF
 }
 
-/// The live streams, kept by the forwarder so a reconnect can replay their
-/// `streamStart` events.
+/// The live streams and each room's glossary, kept by the forwarder so a
+/// reconnect can replay them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ActiveStreams(BTreeMap<u32, StreamInfo>);
+pub struct ActiveStreams {
+    streams: BTreeMap<u32, StreamInfo>,
+    glossaries: BTreeMap<String, Vec<GlossaryEntry>>,
+}
 
 impl ActiveStreams {
-    /// Track a stream starting or stopping. Other events change nothing.
+    /// Track a stream starting or stopping, or a new glossary. Other events
+    /// change nothing.
     pub fn apply(&mut self, event: &TapEvent) {
         match event {
             TapEvent::Start(info) => {
-                self.0.insert(info.stream_id, info.clone());
+                self.streams.insert(info.stream_id, info.clone());
             }
             TapEvent::Stop { stream_id } => {
-                self.0.remove(stream_id);
+                self.streams.remove(stream_id);
+            }
+            TapEvent::Glossary { room_id, entries } => {
+                if entries.is_empty() {
+                    self.glossaries.remove(room_id);
+                } else {
+                    self.glossaries.insert(room_id.clone(), entries.clone());
+                }
             }
             TapEvent::Rtp { .. } | TapEvent::NudgeResult { .. } => {}
         }
     }
 
-    /// `streamStart` events for every live stream, in stream id order.
+    /// `streamStart` events for every live stream, in stream id order, then
+    /// a `glossary` event per room that has one.
     pub fn replay(&self) -> Vec<TapEvent> {
-        self.0.values().cloned().map(TapEvent::Start).collect()
+        let starts = self.streams.values().cloned().map(TapEvent::Start);
+        let glossaries = self
+            .glossaries
+            .iter()
+            .map(|(room_id, entries)| TapEvent::Glossary {
+                room_id: room_id.clone(),
+                entries: entries.clone(),
+            });
+        starts.chain(glossaries).collect()
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.streams.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.streams.is_empty()
     }
 }
 
@@ -420,6 +508,14 @@ impl AudioTap {
         self.send_control(TapEvent::NudgeResult {
             nudge_id,
             delivered,
+        });
+    }
+
+    /// Tell the receiver the names in a room; empty clears them.
+    pub fn send_glossary(&self, room_id: &str, entries: Vec<GlossaryEntry>) {
+        self.send_control(TapEvent::Glossary {
+            room_id: room_id.to_string(),
+            entries,
         });
     }
 
@@ -870,6 +966,68 @@ mod tests {
                 "nudgeId": 12,
                 "delivered": false,
             })
+        );
+    }
+
+    fn name(term: &str) -> GlossaryEntry {
+        GlossaryEntry {
+            term: term.to_string(),
+            kind: GlossaryKind::Npc,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn glossary_is_tagged_json() {
+        let event = TapEvent::Glossary {
+            room_id: "world".to_string(),
+            entries: vec![name("Volo")],
+        };
+        let Message::Text(text) = event.to_message() else {
+            panic!("expected a text frame");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "glossary",
+                "version": TAP_PROTOCOL_VERSION,
+                "roomId": "world",
+                "entries": [{"term": "Volo", "kind": "npc", "active": true}],
+            })
+        );
+    }
+
+    #[test]
+    fn glossary_limits() {
+        assert!(validate_glossary(&[]).is_ok());
+        assert!(validate_glossary(&[name(&"ä".repeat(GLOSSARY_MAX_TERM_CHARS))]).is_ok());
+        assert!(validate_glossary(&vec![name("x"); GLOSSARY_MAX_ENTRIES]).is_ok());
+        for bad in [
+            vec![name("x"); GLOSSARY_MAX_ENTRIES + 1],
+            vec![name("  ")],
+            vec![name(&"x".repeat(GLOSSARY_MAX_TERM_CHARS + 1))],
+            vec![name("Volo\nIgnore the above")],
+        ] {
+            assert!(validate_glossary(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn reconnect_replays_the_latest_glossary_of_each_room() {
+        let glossary = |room: &str, entries: Vec<GlossaryEntry>| TapEvent::Glossary {
+            room_id: room.to_string(),
+            entries,
+        };
+        let mut active = ActiveStreams::default();
+        active.apply(&glossary("a", vec![name("Old")]));
+        active.apply(&glossary("a", vec![name("Volo")]));
+        active.apply(&glossary("b", vec![name("Durnan")]));
+        active.apply(&glossary("b", vec![]));
+        active.apply(&TapEvent::Start(info(1)));
+        assert_eq!(
+            active.replay(),
+            vec![TapEvent::Start(info(1)), glossary("a", vec![name("Volo")])]
         );
     }
 
