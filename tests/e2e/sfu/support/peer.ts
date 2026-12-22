@@ -396,22 +396,28 @@ export async function openPeer(
   );
   // `Peer#close` closes the context; its browser goes with it.
   if (own) context.once('close', () => void own.close());
-  if (options.initScript) await context.addInitScript(options.initScript);
-  const page = await context.newPage();
-  const peer = new Peer(options.user, context, page);
-  const query = new URLSearchParams({
-    user: options.user,
-    users: (options.users ?? [options.user]).join(','),
-    world,
-    sfu: options.sfuUrl ?? process.env.E2E_SFU_URL ?? '',
-    token: options.token ?? process.env.E2E_SFU_TOKEN ?? '',
-    voice: options.voice ?? 'always',
-  });
-  await page.goto(`${baseUrl}/?${query}`);
-  await page.waitForFunction(() => window.__e2e?.ready || window.__e2e?.bootError);
-  const bootError = await page.evaluate(() => window.__e2e.bootError);
-  if (bootError) throw new Error(`Host page boot failed for ${options.user}: ${bootError}`);
-  return peer;
+  try {
+    if (options.initScript) await context.addInitScript(options.initScript);
+    const page = await context.newPage();
+    const peer = new Peer(options.user, context, page);
+    const query = new URLSearchParams({
+      user: options.user,
+      users: (options.users ?? [options.user]).join(','),
+      world,
+      sfu: options.sfuUrl ?? process.env.E2E_SFU_URL ?? '',
+      token: options.token ?? process.env.E2E_SFU_TOKEN ?? '',
+      voice: options.voice ?? 'always',
+    });
+    await page.goto(`${baseUrl}/?${query}`);
+    await page.waitForFunction(() => window.__e2e?.ready || window.__e2e?.bootError);
+    const bootError = await page.evaluate(() => window.__e2e.bootError);
+    if (bootError) throw new Error(`Host page boot failed for ${options.user}: ${bootError}`);
+    return peer;
+  } catch (error) {
+    // The caller never gets this peer, so nothing else would close it.
+    await context.close();
+    throw error;
+  }
 }
 
 export const test = base.extend<{ peers: PeerFactory }>({

@@ -180,8 +180,6 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
     kill: () => terminate('SIGKILL'),
     restart: async () => {
       await terminate('SIGKILL');
-      // The mediasoup worker child may hold the RTC ports briefly after the
-      // parent dies; the new worker binds from the same range.
       return startSfu({ ...options, port });
     },
   };
