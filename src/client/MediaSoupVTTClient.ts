@@ -1085,6 +1085,7 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
         if (ice.timer) clearTimeout(ice.timer);
         ice.timer = null;
         ice.attempts = 0;
+        if (direction === 'send') this.#checkReceiveStarted();
         break;
       case 'disconnected':
         // ICE often recovers from a short network blip by itself.
@@ -1104,6 +1105,21 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     }
   }
 
+  /**
+   * Watch a receive transport that has consumers but has not begun to connect.
+   * WebKit offers a page too few ICE candidates until it captures a microphone
+   * or camera, so a transport that starts before that can stay in "new" for
+   * good, with no "failed" event. A connected send transport shows that the
+   * page captures and that the SFU is reachable, so a restart can succeed.
+   */
+  #checkReceiveStarted(): void {
+    const recv = this.recvTransport;
+    if (recv?.connectionState !== 'new' || this.consumers.size === 0) return;
+    if (this.sendTransport?.connectionState !== 'connected') return;
+    if (this.#ice.recv.timer || this.#ice.recv.restarting) return;
+    this.#scheduleIceCheck('recv', recv);
+  }
+
   /** After the grace period, restart ICE if the transport is still down. */
   #scheduleIceCheck(direction: TransportDirection, transport: Transport): void {
     const ice = this.#ice[direction];
@@ -1114,6 +1130,13 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       const state = transport.connectionState;
       if (state === 'disconnected' || state === 'failed') {
         void this.#restartIce(direction, transport);
+      } else if (state === 'new' && direction === 'recv' && this.consumers.size > 0) {
+        // Sending works, so do not drop it for a full reconnect.
+        if (ice.attempts < this.#icePolicy.maxRestarts) {
+          void this.#restartIce(direction, transport);
+        } else {
+          log('The receive transport does not start; no remote audio or video arrives.', 'warn');
+        }
       }
     }, this.#icePolicy.disconnectedGraceMs);
   }
@@ -1487,6 +1510,7 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       this.consumers.set(consumer.id, consumer);
       this.producerToConsumerMap.set(producerId, consumer.id);
       this.consumerToUserMap.set(consumer.id, userId);
+      this.#checkReceiveStarted();
 
       const info: RemoteTrackInfo = {
         userId,
