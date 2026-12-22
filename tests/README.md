@@ -77,8 +77,14 @@ real media flow, which only the e2e tiers prove.
   then calls `AVMaster#connect()`. Probes for the specs are on
   `window.__e2e`.
 - Each peer is one Foundry user in its own browser context; each test gets its
-  own world id, so its own SFU room. Chromium runs with
-  `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`.
+  own world id, so its own SFU room. The browsers use their own fake camera and microphone, set up
+  per project in `playwright.config.ts`.
+- `playwright.config.ts` has one project per engine: `chromium-sfu`,
+  `firefox-sfu` and `webkit-sfu`. CI runs WebKit on macOS, because Playwright's
+  Linux WebKit has a different media stack from Safari's. Two things differ in
+  WebKit (`support/peer.ts`): every peer gets its own browser, since WebKit
+  mutes the capture of all pages but one, and a peer turns its microphone on
+  before it joins (see the README's browser table for the bug this avoids).
 
 ### Specs
 
@@ -125,14 +131,16 @@ real media flow, which only the e2e tiers prove.
 
 ```sh
 bun install
-just test-e2e            # builds dist/ and the SFU, then runs the suite
+just test-e2e            # builds dist/ and the SFU, then runs the suite in Chromium
+just test-e2e firefox    # or webkit
 # or, with both already built:
-bun run test:e2e
+bun run test:e2e --project=chromium-sfu
 bun run test:e2e:list    # list the specs without running them
 bun run test:e2e:report  # open the last HTML report
 ```
 
-- Browser: Playwright's own Chromium (`bunx playwright install chromium`).
+- Browser: Playwright's own Chromium (`bunx playwright install chromium`, or `firefox`,
+  `webkit`).
   To use another Chromium binary, e.g. a preinstalled one whose revision
   differs from the one this Playwright version pins, set
   `PW_CHROMIUM_PATH=/path/to/chrome`.
