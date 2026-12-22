@@ -48,13 +48,13 @@ mute, hide, voice modes, reconnect) in one browser per engine. Results as of
 |---------|-------------|--------|--------------|
 | Chrome, Edge, Foundry desktop app | Chromium 160 (Playwright, Linux) | Supported | None known |
 | Firefox | Firefox 162 (Playwright, Linux) | Supported | None known |
-| Safari on macOS | WebKit 27.2 (Playwright, macOS) | Partial | A player who joins while others are already in the room may see and hear nobody. The tests avoid this by turning the microphone on before joining |
+| Safari on macOS | WebKit 27.2 (Playwright, macOS) | Partial | Remote audio and video can start a few seconds late. A player who sends neither microphone nor camera may receive nothing |
 | Safari on iPhone and iPad | Not tested | Unknown | |
 
-The Safari problem: WebKit gives a page fewer network addresses until it uses
-the microphone or camera, and the module starts receiving before that. In a CI
-probe, 4 of 5 joins received nothing; with the microphone already on, 5 of 5
-worked. Safari itself has not been checked by hand.
+The Safari issues have one cause: WebKit gives a page fewer network addresses
+until it uses the microphone or camera, so receiving that starts before that
+can get stuck. The module restarts it once sending works, which a player who
+sends nothing never reaches. Safari itself has not been checked by hand.
 
 ## Server
 
