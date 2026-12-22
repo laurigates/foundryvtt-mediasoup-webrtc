@@ -13,15 +13,16 @@ import type { GlossaryEntry, MediaSoupVTTClient } from './MediaSoupVTTClient.js'
 /** CONST.DOCUMENT_OWNERSHIP_LEVELS.LIMITED: the player sees the name. */
 const OWNERSHIP_LIMITED = 1;
 
-/** CONST.TOKEN_DISPLAY_MODES.HOVER and ALWAYS: everyone can see the nameplate. */
-const PUBLIC_NAMEPLATES: readonly number[] = [30, 50];
-
 /** The server's limits (`GLOSSARY_MAX_*` in `server/src/tap.rs`). */
 const MAX_ENTRIES = 500;
 const MAX_TERM_CHARS = 80;
 
-/** Changes come in bursts (a scene import, a fight), so wait for a pause. */
-export const GLOSSARY_DEBOUNCE_MS = 2000;
+/**
+ * Changes come in bursts (a scene import, a fight), so collect them for this
+ * long. Counted from the first change: a steady stream must not hold back the
+ * removal of a name.
+ */
+export const GLOSSARY_DELAY_MS = 2000;
 
 /** Hooks after which the list may differ. */
 const HOOKS = [
@@ -35,68 +36,81 @@ const HOOKS = [
   'createScene',
   'updateScene',
   'deleteScene',
+  'createUser',
+  'updateUser',
+  'deleteUser',
 ] as const;
 
-interface NamedDocument {
-  name?: string | null;
-}
-
-interface WorldActor extends NamedDocument {
-  type?: string;
+interface Owned {
+  /** Level per user id, plus `default`. */
   ownership?: Record<string, number>;
 }
 
-interface WorldToken extends NamedDocument {
-  hidden?: boolean;
-  displayName?: number;
-  actor?: WorldActor | null;
+interface WorldActor extends Owned {
+  id: string;
+  name?: string | null;
+  type?: string;
 }
 
-interface WorldScene extends NamedDocument {
+interface WorldScene extends Owned {
+  name?: string | null;
   active?: boolean;
   navigation?: boolean;
   navName?: string;
-  tokens?: Iterable<WorldToken>;
+  tokens?: Iterable<{ actorId?: string | null; hidden?: boolean }>;
 }
 
 /** The parts of `game` the glossary reads. */
 export interface GlossaryWorld {
-  users?: Iterable<{ id: string; isGM: boolean }>;
+  users?: Iterable<{ id: string; isGM: boolean; character?: { id: string } | null }>;
   actors?: Iterable<WorldActor>;
   scenes?: Iterable<WorldScene>;
 }
 
-/** Every name in the world that players can see, active-scene names first. */
+/** Every name in the world that all players can see, active-scene names first. */
 export function collectGlossary(world: GlossaryWorld): GlossaryEntry[] {
-  const playerIds = [...(world.users ?? [])].filter((u) => !u.isGM).map((u) => u.id);
-  const seenByPlayers = ({ ownership = {} }: WorldActor) =>
-    ['default', ...playerIds].some((id) => (ownership[id] ?? 0) >= OWNERSHIP_LIMITED);
-  const kindOf = (actor?: WorldActor | null) => (actor?.type === 'character' ? 'character' : 'npc');
+  const players = [...(world.users ?? [])].filter((u) => !u.isGM);
+  // Every player, because any of them may read the page. An explicit level,
+  // None included, overrides the default. Without players only the default is left.
+  const visible = ({ ownership = {} }: Owned) => {
+    const fallback = ownership.default ?? 0;
+    const levels = players.length ? players.map((u) => ownership[u.id] ?? fallback) : [fallback];
+    return levels.every((level) => level >= OWNERSHIP_LIMITED);
+  };
+  // Players' own characters are known to the table, whatever their ownership.
+  const party = new Set(players.map((u) => u.character?.id).filter(Boolean));
 
-  const entries = new Map<string, GlossaryEntry>();
+  const scenes = [...(world.scenes ?? [])];
+  const inPlay = new Set<string>();
+  for (const scene of scenes.filter((s) => s.active)) {
+    for (const token of scene.tokens ?? []) {
+      if (!token.hidden && token.actorId) inPlay.add(token.actorId);
+    }
+  }
+
+  const found: GlossaryEntry[] = [];
   const add = (name: string | null | undefined, kind: GlossaryEntry['kind'], active: boolean) => {
     // Control characters (which the server refuses) and runs of spaces.
     const term = (name ?? '').replace(/[\p{Cc}\s]+/gu, ' ').trim();
-    if (!term || [...term].length > MAX_TERM_CHARS || entries.has(term)) return;
-    entries.set(term, { term, kind, active });
+    if (term && [...term].length <= MAX_TERM_CHARS) found.push({ term, kind, active });
   };
-
-  // Active names first: the first entry for a name wins, and so does the
-  // front of the list when it is cut.
-  const scenes = [...(world.scenes ?? [])];
-  const listed = scenes.filter((s) => s.navigation === true);
-  for (const scene of scenes.filter((s) => s.active)) {
-    for (const token of scene.tokens ?? []) {
-      if (token.hidden || !PUBLIC_NAMEPLATES.includes(token.displayName ?? 0)) continue;
-      add(token.name, kindOf(token.actor), true);
+  // Tokens give no names of their own: whether players have seen one depends
+  // on walls, light and fog, which the GM's client does not know.
+  for (const actor of world.actors ?? []) {
+    if (!visible(actor) && !party.has(actor.id)) continue;
+    const kind = actor.type === 'character' ? 'character' : 'npc';
+    add(actor.name, kind, inPlay.has(actor.id));
+  }
+  for (const scene of scenes) {
+    if (scene.active || (scene.navigation && visible(scene))) {
+      add(scene.navName || scene.name, 'place', scene.active === true);
     }
   }
-  for (const scene of listed.filter((s) => s.active))
-    add(scene.navName || scene.name, 'place', true);
-  for (const actor of world.actors ?? []) {
-    if (seenByPlayers(actor)) add(actor.name, kindOf(actor), false);
-  }
-  for (const scene of listed) add(scene.navName || scene.name, 'place', false);
+
+  // Active first, so they win over a namesake and survive the cut.
+  found.sort((a, b) => Number(b.active) - Number(a.active));
+  const entries = new Map<string, GlossaryEntry>();
+  for (const entry of found) if (!entries.has(entry.term)) entries.set(entry.term, entry);
   return [...entries.values()].slice(0, MAX_ENTRIES);
 }
 
@@ -129,11 +143,11 @@ export class GlossaryPublisher {
 
   #schedule(): void {
     if (!game.user?.isGM || !this.#transport.isConnected) return;
-    clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => this.#publish(), GLOSSARY_DEBOUNCE_MS);
+    this.#timer ??= setTimeout(() => this.#publish(), GLOSSARY_DELAY_MS);
   }
 
   #publish(): void {
+    this.#timer = undefined;
     // Before `ready` the world's collections are not there yet; that hook
     // schedules another pass.
     if (!this.#transport.isConnected || !(game as GlossaryWorld).actors) return;

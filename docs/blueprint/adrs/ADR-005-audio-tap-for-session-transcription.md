@@ -149,20 +149,25 @@ frame ignores it. It carries the live half of the scribe's glossary
 ```
 
 - A GM's client sends the signaling request `glossary` when it connects and,
-  debounced, when actors, tokens or scenes change the list. The server checks
+  within 2 s, when actors, tokens, scenes or users change the list. The server checks
   the limits (500 entries, 80 characters each, no control characters) and
   forwards it.
 - Each frame replaces the room's earlier list; an empty one clears it, which
   the server also sends when the room empties. The server keeps only the latest
   list of each room, so lists that change faster than the tap can send them are
   skipped, not queued. After a reconnect it sends the latest ones again.
-- `kind` is `character`, `npc` or `place`. `active` marks names in the active
-  scene.
+- `kind` is `character`, `npc` or `place`. `active` marks the active scene and
+  listed actors with a token in it that is not hidden.
 - **Only names players can already see are sent**, because the scribe's phone
-  page is read by a player: actors on which a player has at least Limited
-  ownership, tokens in the active scene that are not hidden and whose nameplate
-  everyone can see (always or on hover), and scenes in the navigation bar, by
-  their navigation name.
+  page is read by a player:
+  - actors on which every player has at least Limited ownership, and the
+    characters assigned to players
+  - the active scene, and scenes in the navigation bar on which every player has
+    at least Limited ownership, by their navigation name
+  - no token names: whether players have seen a token depends on walls, light
+    and fog, which the GM's client does not know
+- If the GM leaves while players stay, the last list remains until the room
+  empties or a GM returns.
 - The server does not know who is a GM and accepts the list from any
   authenticated peer. A player could send false names; the effect is limited to
   spelling.

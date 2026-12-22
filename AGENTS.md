@@ -16,7 +16,7 @@ TypeScript + bun + biome. Two parts:
 | `src/mediasoup-vtt.ts` | ESM entry (`esmodules`). Sets `CONFIG.WebRTC.clientClass` at import time, registers settings in `init`. Built to `dist/mediasoup-vtt.mjs` by Vite. |
 | `src/client/MediaSoupAVClient.ts` | The Foundry AVClient (`extends foundry.av.AVClient`). Maps AVMaster / AVSettings / CameraViews onto the transport core. |
 | `src/client/MediaSoupVTTClient.ts` | DOM-free transport core — WebSocket signaling, device, transports, producers/consumers, reconnect, ICE restart. Emits events. Talks to `server/`. |
-| `src/client/worldGlossary.ts` | Sends the names players can already see (actors, tokens, scenes) from a GM's client to Session Scribe through the SFU (ADR-005 glossary). |
+| `src/client/worldGlossary.ts` | Sends the names players can already see (actors, scenes) from a GM's client to Session Scribe through the SFU (ADR-005 glossary). |
 | `src/auth/*.ts` | Per-user SFU tokens (ADR-006): the minter (byte-identical to `server/src/token.rs`) and the broker that has a GM's browser issue them over the module socket. |
 | `src/ui/*.ts` | Settings registration, the AppV2 config dialog, the `renderSettingsConfig` help block, injected styles. |
 | `src/constants/index.ts` | `MODULE_ID` / settings keys / signaling message types — single source. |
