@@ -103,6 +103,8 @@ export interface PeerOptions {
   /** Auth token; defaults to the shared SFU's token. */
   token?: string;
   voice?: 'always' | 'activity' | 'ptt';
+  /** Runs in the page before any of its own scripts. */
+  initScript?: () => void;
 }
 
 export class Peer {
@@ -337,15 +339,20 @@ export interface PeerFactory {
   readonly world: string;
 }
 
-async function openPeer(browser: Browser, world: string, options: PeerOptions): Promise<Peer> {
+export async function openPeer(
+  browser: Browser,
+  world: string,
+  options: PeerOptions,
+): Promise<Peer> {
   const baseUrl = process.env.E2E_BASE_URL;
   if (!baseUrl) throw new Error('E2E_BASE_URL is not set; is the global setup running?');
-  // Only Chromium knows these permission names; Firefox is granted by the
-  // preferences in playwright.config.ts.
-  const chromium = browser.browserType().name() === 'chromium';
+  // Playwright's Firefox does not know these permission names; it is granted by
+  // the preferences in playwright.config.ts.
+  const firefox = browser.browserType().name() === 'firefox';
   const context = await browser.newContext(
-    chromium ? { permissions: ['camera', 'microphone'] } : {},
+    firefox ? {} : { permissions: ['camera', 'microphone'] },
   );
+  if (options.initScript) await context.addInitScript(options.initScript);
   const page = await context.newPage();
   const peer = new Peer(options.user, context, page);
   const query = new URLSearchParams({

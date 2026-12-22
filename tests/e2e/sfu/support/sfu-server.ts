@@ -24,9 +24,13 @@ export interface SfuOptions {
   rtcMaxPort: number;
   /** Log file name under test-results/e2e-logs/. */
   logName: string;
+  /** Extra environment variables, applied last. */
+  env?: Record<string, string>;
 }
 
 export interface SfuHandle {
+  /** The server process; the mediasoup workers are threads inside it. */
+  readonly pid: number;
   readonly port: number;
   readonly url: string;
   readonly token: string;
@@ -121,6 +125,7 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
       MEDIASOUP_AUTH_TOKEN: options.token,
       MEDIASOUP_NUM_WORKERS: '1',
       RUST_LOG: process.env.RUST_LOG ?? 'info',
+      ...options.env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -152,7 +157,9 @@ export async function startSfu(options: SfuOptions): Promise<SfuHandle> {
     clearTimeout(timer);
   };
 
+  if (child.pid === undefined) throw new Error('SFU process has no pid.');
   return {
+    pid: child.pid,
     port,
     url: `ws://127.0.0.1:${port}`,
     token: options.token,

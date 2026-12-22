@@ -15,12 +15,16 @@
 import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT, startSfu } from './support/sfu-server.js';
-import { startStaticServer } from './support/static-server.js';
+import { type StaticServerHandle, startStaticServer } from './support/static-server.js';
 
 /** RTC range of the shared server; the restart spec uses its own range. */
 export const SHARED_RTC_PORTS = { min: 40000, max: 40099 } as const;
 
-export default async function globalSetup(): Promise<() => Promise<void>> {
+/**
+ * Serve a snapshot of the built module and the host page. Also sets
+ * E2E_BASE_URL, which `openPeer` reads.
+ */
+export async function startSite(): Promise<StaticServerHandle> {
   // E2E_DIST_DIR points the suite at another build of the module (e.g. a
   // deliberately broken copy, to check that the specs can fail).
   const distDir = path.resolve(process.env.E2E_DIST_DIR ?? path.join(REPO_ROOT, 'dist'));
@@ -38,7 +42,17 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const snapshot = path.join(REPO_ROOT, 'test-results/e2e-dist');
   rmSync(snapshot, { recursive: true, force: true });
   cpSync(distDir, snapshot, { recursive: true });
+  const web = await startStaticServer([
+    { prefix: '/modules/mediasoup-vtt/', dir: snapshot },
+    { prefix: '/', dir: path.join(REPO_ROOT, 'tests/e2e/sfu/host') },
+  ]);
+  process.env.E2E_BASE_URL = web.url;
+  console.log(`[e2e] bundle ${distDir} (snapshot)`);
+  return web;
+}
 
+export default async function globalSetup(): Promise<() => Promise<void>> {
+  const web = await startSite();
   const token = `e2e-${Math.random().toString(36).slice(2)}`;
   const sfu = await startSfu({
     token,
@@ -46,17 +60,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     rtcMaxPort: SHARED_RTC_PORTS.max,
     logName: 'sfu-shared',
   });
-  const web = await startStaticServer([
-    { prefix: '/modules/mediasoup-vtt/', dir: snapshot },
-    { prefix: '/', dir: path.join(REPO_ROOT, 'tests/e2e/sfu/host') },
-  ]);
-
-  process.env.E2E_BASE_URL = web.url;
   process.env.E2E_SFU_URL = sfu.url;
   process.env.E2E_SFU_TOKEN = token;
-  console.log(
-    `[e2e] SFU ${sfu.url} (log ${sfu.logFile}); host page ${web.url}; bundle ${distDir} (snapshot)`,
-  );
+  console.log(`[e2e] SFU ${sfu.url} (log ${sfu.logFile}); host page ${web.url}`);
 
   return async () => {
     await web.close();
