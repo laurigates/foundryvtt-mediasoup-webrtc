@@ -256,21 +256,22 @@ fn deliver_inbound(rooms: &DashMap<String, Arc<Room>>, command: InboundTapComman
 /// Deliver tap commands until the forwarder drops its sender, answering each
 /// nudge with a `nudgeResult`.
 ///
-/// Holds the tap weakly: the forwarder stops when the tap's queues close, and
-/// this task stops when the forwarder does, so a strong reference would keep
-/// both alive forever.
+/// Holds the tap and the rooms (which hold the tap) weakly: the forwarder stops
+/// when the tap's queues close, and this task stops when the forwarder does, so
+/// a strong reference would keep both alive after the server is dropped.
 async fn run_inbound(
-    rooms: Arc<DashMap<String, Arc<Room>>>,
+    rooms: Weak<DashMap<String, Arc<Room>>>,
     mut inbound: mpsc::Receiver<InboundTapCommand>,
     tap: Weak<AudioTap>,
 ) {
     while let Some(command) = inbound.recv().await {
         let InboundTapCommand::Nudge(nudge) = &command;
         let nudge_id = nudge.nudge_id;
+        let (Some(rooms), Some(tap)) = (rooms.upgrade(), tap.upgrade()) else {
+            return;
+        };
         let delivered = deliver_inbound(&rooms, command) > 0;
-        if let Some(tap) = tap.upgrade() {
-            tap.send_nudge_result(nudge_id, delivered);
-        }
+        tap.send_nudge_result(nudge_id, delivered);
     }
 }
 
@@ -304,7 +305,11 @@ impl MediaSoupServer {
                     tap_config.url
                 );
                 tokio::spawn(run_forwarder(tap_config.clone(), receivers, inbound_tx));
-                tokio::spawn(run_inbound(rooms.clone(), inbound_rx, Arc::downgrade(&tap)));
+                tokio::spawn(run_inbound(
+                    Arc::downgrade(&rooms),
+                    inbound_rx,
+                    Arc::downgrade(&tap),
+                ));
                 Some(tap)
             }
             None => None,
@@ -1366,8 +1371,10 @@ mod tests {
             .create_worker(WorkerSettings::default())
             .await
             .expect("failed to spawn mediasoup worker");
+        // Tapped, as in production: the room holds the tap too.
+        let (tap, mut receivers) = AudioTap::new(1);
         let room = Arc::new(
-            Room::new("world".to_string(), &worker)
+            Room::with_tap("world".to_string(), &worker, Some(tap.clone()))
                 .await
                 .expect("failed to create room"),
         );
@@ -1376,9 +1383,12 @@ mod tests {
         let rooms = Arc::new(DashMap::new());
         rooms.insert("world".to_string(), room);
 
-        let (tap, mut receivers) = AudioTap::new(1);
         let (commands, inbound) = mpsc::channel(4);
-        let task = tokio::spawn(super::run_inbound(rooms, inbound, Arc::downgrade(&tap)));
+        let task = tokio::spawn(super::run_inbound(
+            Arc::downgrade(&rooms),
+            inbound,
+            Arc::downgrade(&tap),
+        ));
         for (nudge_id, to) in [(1, "user-a"), (2, "nobody")] {
             commands
                 .send(InboundTapCommand::Nudge(Nudge {
@@ -1401,6 +1411,7 @@ mod tests {
             );
         }
 
+        drop(rooms);
         drop(tap);
         assert_eq!(receivers.control.recv().await, None, "the tap is gone");
         drop(commands);

@@ -326,11 +326,11 @@ pub fn backoff_delay(attempt: u32) -> Duration {
     Duration::from_secs(secs).min(TAP_MAX_BACKOFF)
 }
 
-/// Whether failed connect attempt `attempt` (0-based, counted since the tap
-/// was last connected) is logged at warn: the first one, then once per
-/// [`TAP_MAX_BACKOFF`]. The attempts in between are logged at debug.
-pub fn warns_on_connect_failure(attempt: u32) -> bool {
-    attempt == 0 || backoff_delay(attempt) == TAP_MAX_BACKOFF
+/// Whether a failed connect is logged at warn, given how many failed before it
+/// since the tap was last connected: the first one, then once per
+/// [`TAP_MAX_BACKOFF`]. The ones in between are logged at debug.
+pub fn warns_on_connect_failure(earlier_failures: u32) -> bool {
+    earlier_failures == 0 || backoff_delay(earlier_failures) == TAP_MAX_BACKOFF
 }
 
 /// The live streams, kept by the forwarder so a reconnect can replay their
@@ -663,11 +663,15 @@ pub async fn run_forwarder(
 ) {
     let mut active = ActiveStreams::default();
     let mut attempt: u32 = 0;
+    // Not `attempt`: that also counts the wait after a disconnect, before any
+    // connect has failed.
+    let mut failures: u32 = 0;
     loop {
         match connect(&config).await {
             Ok(socket) => {
                 info!("Audio tap connected to {}", config.url);
                 attempt = 0;
+                failures = 0;
                 match pump(socket, &mut receivers, &mut active, &inbound).await {
                     PumpEnd::QueuesClosed => return,
                     PumpEnd::Disconnected(reason) => {
@@ -675,11 +679,13 @@ pub async fn run_forwarder(
                     }
                 }
             }
-            Err(e) if warns_on_connect_failure(attempt) => {
-                warn!("Audio tap cannot connect to {}: {}", config.url, e);
-            }
             Err(e) => {
-                debug!("Audio tap cannot connect to {}: {}", config.url, e);
+                if warns_on_connect_failure(failures) {
+                    warn!("Audio tap cannot connect to {}: {}", config.url, e);
+                } else {
+                    debug!("Audio tap cannot connect to {}: {}", config.url, e);
+                }
+                failures = failures.saturating_add(1);
             }
         }
         let delay = backoff_delay(attempt);
