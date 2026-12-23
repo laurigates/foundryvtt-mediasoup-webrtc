@@ -23,16 +23,16 @@ on:
     branches: [main]
     paths: [.github/issue-labels.json, .github/workflows/issue-labels.yml]
   schedule:
-    - cron: '23 5 * * 1'
+    - cron: "23 5 * * 1"
   workflow_dispatch:
     inputs:
       mode:
-        description: 'audit reports label gaps; backfill labels open issues that lack a type or routing label'
+        description: "audit reports label gaps; backfill labels open issues that lack a type or routing label"
         type: choice
         options: [audit, backfill]
         default: audit
       dry-run:
-        description: 'Print what would change and write nothing'
+        description: "Print what would change and write nothing"
         type: boolean
         default: true
 
