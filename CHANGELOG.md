@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.4.0...foundryvtt-mediasoup-webrtc-v1.4.1) (2026-12-23)
+
+
+### Miscellaneous
+
+* **claude:** reconcile Claude Code config with the repo baseline ([#208](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/208)) ([e6229c6](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/e6229c69730e8162580e0681abff1be040ba9ea8))
+
 ## [1.4.0](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.3.6...foundryvtt-mediasoup-webrtc-v1.4.0) (2026-12-22)
 
 
