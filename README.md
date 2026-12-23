@@ -37,8 +37,24 @@ one server can serve several worlds.
 - A manual check on Foundry 14.369 (2026-11-17, module 1.0.0, Chrome and
   Firefox, SFU behind a reverse proxy and NAT): two users joined and each saw
   and heard the other.
-- Browser: a Chromium-based browser or the Foundry desktop app. Other browsers
-  that `mediasoup-client` supports may work; they are not tested.
+
+### Browsers
+
+CI runs the SFU e2e suite (two and three players exchanging audio and video,
+mute, hide, voice modes, reconnect) in one browser per engine. Results as of
+2026-12-22, all 14 tests passing in each:
+
+| Browser | Tested with | Status | Known issues |
+|---------|-------------|--------|--------------|
+| Chrome, Edge, Foundry desktop app | Chromium 160 (Playwright, Linux) | Supported | None known |
+| Firefox | Firefox 162 (Playwright, Linux) | Supported | None known |
+| Safari on macOS | WebKit 27.2 (Playwright, macOS) | Partial | Remote audio and video can start a few seconds late. A player who sends neither microphone nor camera may receive nothing |
+| Safari on iPhone and iPad | Not tested | Unknown | |
+
+The Safari issues have one cause: WebKit gives a page fewer network addresses
+until it uses the microphone or camera, so receiving that starts before that
+can get stuck. The module restarts it once sending works, which a player who
+sends nothing never reaches. Safari itself has not been checked by hand.
 
 ## Server
 
@@ -184,11 +200,13 @@ client's AVClient methods and transport events.
 | Unit (`tests/unit/`, Vitest) | `bun run test` | `ci.yml` | nothing |
 | Server (`server/tests/`, cargo) | `just server-check` | `server-ci.yml` | Rust toolchain |
 | SFU e2e (`tests/e2e/sfu/`, Playwright) | `just test-e2e`, or `bun run test:e2e` with both built | `e2e.yml` | built `dist/` and the SFU release binary |
+| SFU load (`tests/e2e/load/`, Playwright) | `just load-test` | none | Linux, and the same builds as SFU e2e |
 | Foundry e2e (`tests/e2e/foundry/`, Playwright) | `tests/e2e/foundry/scripts/run-foundry.sh start`, then `bunx playwright test -c playwright.foundry.config.ts` | `foundry-e2e.yml`, only when the Foundry secrets exist | a Foundry license |
 
 The Foundry e2e tier has not run against a real Foundry server yet. A skipped
 `foundry-e2e.yml` run (no secrets) is not a pass.
 
+`just test-e2e firefox` and `just test-e2e webkit` run the other browsers.
 `PW_CHROMIUM_PATH` points either Playwright tier at another Chromium binary.
 Details: [`tests/README.md`](tests/README.md) and
 [`tests/e2e/foundry/README.md`](tests/e2e/foundry/README.md).

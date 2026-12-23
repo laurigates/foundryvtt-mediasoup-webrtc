@@ -23,8 +23,8 @@ tokio = { version = "=1.54.1", features = ["full"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 
 # JSON serialization
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 
 # UUID generation
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
@@ -50,7 +50,7 @@ futures-util = "=0.3.34"
 
 [dev-dependencies]
 # Generates a throwaway self-signed PEM cert/key pair for the TLS loader test.
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [lints.clippy]
 # Paths of the guard types are listed in clippy.toml (#124).

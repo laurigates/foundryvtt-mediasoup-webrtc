@@ -87,7 +87,7 @@ empty or unrecognised value means the default.
 | `MEDIASOUP_MAX_CONNECTIONS` | `500` | Most open WebSocket connections in total. `0` means unlimited; unset, empty or unparsable means the default. |
 | `MEDIASOUP_MAX_CONNECTIONS_PER_IP` | `32` | Most open connections from one source IP. `0` means unlimited. Behind a reverse proxy every client has the proxy's address: raise it or set it to `0` there. |
 | `MEDIASOUP_TAP_URL` | unset | Enables the audio tap ([ADR-005](../docs/blueprint/adrs/ADR-005-audio-tap-for-session-transcription.md)): the audio of peers that sent `transcribe: true` is streamed to this `ws://` URL (a transcription service such as Session Scribe). `wss://` is not supported; keep the link on loopback or a private network. |
-| `MEDIASOUP_TAP_TOKEN` | unset | Sent to the tap endpoint as `Authorization: Bearer <token>`. |
+| `MEDIASOUP_TAP_TOKEN` | unset | Sent to the tap endpoint as `Authorization: Bearer <token>`. Surrounding whitespace is trimmed; whitespace inside it is a startup error. |
 
 ### Startup validation
 
@@ -202,6 +202,48 @@ Against resource exhaustion (#118), the server enforces:
 - **Outgoing queue:** up to 1024 messages may wait for a peer. A peer that
   stops reading its socket until the queue is full is disconnected.
 
+### Capacity
+
+Measured on 2026-12-22 with `just load-test 2,4,6,8,10,12,2x5`, one mediasoup
+worker, server version 1.3.6. The machine was a cloud VM with 4 vCPUs (Intel Xeon at 2.10 GHz)
+and 16 GiB of RAM, and it ran the test browsers too. Every peer sends
+microphone and 640x480 camera at 30 fps and receives everyone else in its room.
+A consumer is one audio or video stream sent to one peer.
+
+| Rooms x peers | Consumers | Server in / out | Server CPU (one core = 100%) | Server memory | Packet loss | Highest jitter | Highest round trip | Whole machine CPU |
+|---|---|---|---|---|---|---|---|---|
+| 1 x 2 | 4 | 1.6 / 1.6 Mbit/s | 2% | 24 MiB | 0% | 0 ms | 1 ms | 12% |
+| 1 x 4 | 24 | 3.2 / 9.7 Mbit/s | 5% | 28 MiB | 0% | 1 ms | 1 ms | 29% |
+| 1 x 6 | 60 | 4.8 / 24.1 Mbit/s | 9% | 32 MiB | 0% | 2 ms | 2 ms | 53% |
+| 1 x 8 | 112 | 6.5 / 45.6 Mbit/s | 12% | 35 MiB | 0% | 3 ms | 4 ms | 72% |
+| 1 x 10 | 180 | 8.2 / 73.5 Mbit/s | 14% | 40 MiB | 0% | 7 ms | 4 ms | 83% |
+| 1 x 12 | 264 | 9.6 / 106.0 Mbit/s | 19% | 44 MiB | 0% | 14 ms | 12 ms | 98% |
+| 2 x 5 | 80 | 8.2 / 32.6 Mbit/s | 12% | 38 MiB | 0% | 6 ms | 7 ms | 87% |
+
+What this shows:
+
+- **The SFU was never the limit.** At 12 peers the test browsers had used up
+  the machine while the server used a fifth of one core. The point where the
+  server itself degrades has not been measured; that needs a machine with more
+  cores for the browsers.
+- **Upload bandwidth runs out first on a home connection.** The server sends
+  every camera to every other player, so its upload grows with
+  `peers x (peers - 1)`. The test pattern averaged 0.8 Mbit/s per camera, while
+  Chromium allows a 640x480 camera up to 1.7 Mbit/s. Plan for the higher
+  figure: about 35 Mbit/s of upload for 5 players, 95 Mbit/s for 8.
+- **One worker is enough for a few groups.** A worker runs on one core, and the
+  mediasoup documentation puts it at
+  [about 500 consumers](https://mediasoup.org/documentation/v3/scalability/),
+  which is one room of 16 or six rooms of 7. Raise `MEDIASOUP_NUM_WORKERS`
+  beyond that. A room stays on one worker, so more workers help more rooms, not
+  a bigger room.
+- **The default port range is the first configured limit**, at about 50
+  clients (see [Networking](#networking)). The per-peer cap of 512 consumers
+  is not reached until a room has 258 peers.
+
+The network was the machine's own, so loss, jitter and round trip show what the
+server and browsers add, not what players see over the internet.
+
 ## Signaling protocol
 
 JSON text frames over the WebSocket. The client-side counterpart is
@@ -229,7 +271,7 @@ room.
 
 | `type` | Request fields | `data` on success | Notes |
 |---|---|---|---|
-| `authenticate` | `token`, `userId`, `roomId`?, `sessionId`?, `reconnect`?, `userName`?, `transcribe`? | `{}` | Must be the first frame. See below. A later `authenticate` is a no-op. |
+| `authenticate` | `token`, `userId`, `roomId`?, `sessionId`?, `reconnect`?, `userName`?, `transcribe`? | `{ users: [userId] }` | Must be the first frame. `users` lists the other users in the room, with or without producers. See below. A later `authenticate` is a no-op. |
 | `getRouterRtpCapabilities` | none | router RTP capabilities | For `device.load()`. |
 | `createWebRtcTransport` | `producing`?, `consuming`?, `sctpCapabilities`? | `{ id, iceParameters, iceCandidates, dtlsParameters, sctpParameters? }` | SCTP is enabled only when `sctpCapabilities` is sent. |
 | `connectTransport` | `transportId`, `dtlsParameters` | `{}` | |
@@ -242,11 +284,14 @@ room.
 | `consume` | `transportId`, `producerId`, `rtpCapabilities` | `{ id, producerId, kind, rtpParameters, producerPaused }` | The consumer is created paused; resume it with `consumerResume`. Fails if the router cannot consume the producer with the given capabilities. |
 | `consumerResume` | `consumerId` | `{}` | |
 | `closeConsumer` | `consumerId` | `{}` | |
+| `glossary` | `entries`: up to 500 of `{ term, kind, active? }`, `kind` one of `character`, `npc`, `place`, `term` at most 80 characters | `{}` | Names from the Foundry world, passed on to the audio tap; replaces the room's earlier list. Sent by a GM's client, but not verified as such. Discarded without a tap. |
 
 ### Notifications
 
 | `type` | Fields | Sent to |
 |---|---|---|
+| `peerJoined` | `userId` | Every other peer in the room, when a user joins (not when a newer connection replaces the user's old one). |
+| `peerLeft` | `userId` | Every other peer in the room, when a user's last connection is gone. |
 | `newProducer` | `producerId`, `userId`, `kind`, `paused` | Every other peer in the room, when a producer is created. |
 | `producerClosed` | `producerId` | Every other peer in the room, on `closeProducer`, disconnect or eviction. Consumers of that producer are closed on the server. |
 | `producerPaused` | `producerId` | Each peer consuming that producer. |
@@ -289,10 +334,12 @@ room.
    `nudge` frame
    (`{"type":"nudge","version":1,"roomId","toUserId","from","text","nudgeId"}`,
    `text` non-blank and at most 280 characters, `from` at most 128) is relayed
-   as a `nudge` notification to every peer of `toUserId` in `roomId`. Invalid
-   frames, unknown rooms and users not in the room are logged and dropped;
-   the nudge text itself is never logged. See ADR-005, "Tap protocol v1:
-   inbound frames".
+   as a `nudge` notification to every peer of `toUserId` in `roomId`, and
+   answered on the tap with
+   `{"type":"nudgeResult","version":1,"nudgeId","delivered"}`; `delivered` is
+   `false` when the room is unknown or the user is not in it. Invalid frames
+   are logged and dropped without an answer; the nudge text itself is never
+   logged. See ADR-005, "Tap protocol v1: inbound frames".
 5. **Keepalive.** The server sends a WebSocket ping every 15 seconds. Any
    inbound frame, pong or otherwise, resets the count. After 3 consecutive
    pings with nothing received, the peer is dropped (so a dead client is

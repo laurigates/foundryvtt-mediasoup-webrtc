@@ -8,7 +8,8 @@ breaks: a green run with no media flowing is not possible.
 |------|-------|------|--------|-------|
 | Unit | `tests/unit/` (Vitest, happy-dom) | `bun run test` (part of `just check`); CI `ci.yml` | Client logic against v14-shaped Foundry test doubles (written from the public API pages; AVSettings, AVMaster and CameraViews reduced to the surface the module uses) and a fake signaling socket: the AVClient contract, signaling payloads, pause/resume, reconnect/ICE recovery, the settings UI | nothing |
 | Server | `server/tests/`, `server/src/**` (cargo) | `just server-check`; CI `server-ci.yml` | The Rust SFU's signaling contract end to end over a WebSocket | Rust toolchain |
-| SFU e2e | `tests/e2e/sfu/` (Playwright, Chromium) | `just test-e2e` / `bun run test:e2e`; CI `e2e.yml` | The **real bundle** loads and registers on a v14-shaped Foundry, and **real audio and video flow** browser -> SFU -> browser | a built `dist/` and SFU release binary |
+| SFU e2e | `tests/e2e/sfu/` (Playwright; Chromium, Firefox, WebKit) | `just test-e2e` / `bun run test:e2e`; CI `e2e.yml` | The **real bundle** loads and registers on a v14-shaped Foundry, and **real audio and video flow** browser -> SFU -> browser | a built `dist/` and SFU release binary |
+| SFU load | `tests/e2e/load/` (separate `playwright.load.config.ts`) | `just load-test`; not in CI | How much CPU, memory and bandwidth the SFU uses as rooms grow, and what quality the peers get. Reports numbers; fails only if a peer cannot connect or receive | Linux, and the same builds as SFU e2e |
 | Foundry e2e | `tests/e2e/foundry/` (separate `playwright.foundry.config.ts`) | `bunx playwright test -c playwright.foundry.config.ts` (see `tests/e2e/foundry/README.md`); CI `foundry-e2e.yml`, only when Foundry secrets exist | The module inside a real Foundry v14 server. **Not run yet**: no result from this tier exists so far | a Foundry license |
 
 ## Unit coverage
@@ -43,8 +44,9 @@ real media flow, which only the e2e tiers prove.
 - `global-setup.ts` checks that `dist/` is built (every `esmodules` entry of
   `dist/module.json` exists), then starts:
   - the real SFU, `server/target/release/mediasoup-server`, on a free
-    `127.0.0.1` port, with `MEDIASOUP_LISTEN_IP=MEDIASOUP_ANNOUNCED_IP=127.0.0.1`,
-    an auth token and the RTC port range 40000-40099;
+    `127.0.0.1` port, with media on the host's own IPv4 address
+    (Firefox's ICE does not connect to an SFU announced as 127.0.0.1), an auth
+    token and the RTC port range 40000-40099;
   - a static server that serves a snapshot of `dist/` (copied to
     `test-results/e2e-dist/`, so a rebuild during the run cannot swap the
     bundle) at `/modules/mediasoup-vtt/`, the URL Foundry serves an installed
@@ -75,8 +77,13 @@ real media flow, which only the e2e tiers prove.
   then calls `AVMaster#connect()`. Probes for the specs are on
   `window.__e2e`.
 - Each peer is one Foundry user in its own browser context; each test gets its
-  own world id, so its own SFU room. Chromium runs with
-  `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`.
+  own world id, so its own SFU room. The browsers use their own fake camera and microphone, set up
+  per project in `playwright.config.ts`.
+- `playwright.config.ts` has one project per engine: `chromium-sfu`,
+  `firefox-sfu` and `webkit-sfu`. CI runs WebKit on macOS, because Playwright's
+  Linux WebKit has a different media stack from Safari's. In
+  WebKit every peer gets its own browser (`support/peer.ts`), since WebKit
+  mutes the capture of all pages but one.
 
 ### Specs
 
@@ -89,7 +96,7 @@ real media flow, which only the e2e tiers prove.
   render, so the client must re-render by itself when remote tracks arrive,
   change or go away. A tile check asserts the `<video>` holds the client's
   stream for that user (not the local capture), is playing, its clock
-  advances, and its pixels (drawn to a canvas) are neither uniform (black
+  advances, and its pixels (drawn to a canvas) are neither blank (black
   frames from a disabled track) nor frozen. Audio checks compare
   `inbound-rtp` `totalAudioEnergy` too: Chromium's fake microphone beeps, and
   a disabled track sends silence at the same packet rate.
@@ -115,6 +122,9 @@ real media flow, which only the e2e tiers prove.
   decoded audio energy stays flat or grows), the local track follows, voice
   detection is re-armed on an enabled levels stream when switching to voice
   activation, and the local speaking indicator is restored after re-arming.
+- `tiles.spec.ts`: a player with no devices gets a camera tile until they
+  leave the SFU room; an active user who never joins it (a headless Socket.IO
+  client) gets none.
 - `reconnect.spec.ts`: a dedicated SFU (RTC ports 40100-40149) is killed
   mid-session and restarted; both clients reconnect by themselves, get fresh
   consumers, and media flows again.
@@ -123,14 +133,16 @@ real media flow, which only the e2e tiers prove.
 
 ```sh
 bun install
-just test-e2e            # builds dist/ and the SFU, then runs the suite
+just test-e2e            # builds dist/ and the SFU, then runs the suite in Chromium
+just test-e2e firefox    # or webkit
 # or, with both already built:
-bun run test:e2e
+bun run test:e2e --project=chromium-sfu
 bun run test:e2e:list    # list the specs without running them
 bun run test:e2e:report  # open the last HTML report
 ```
 
-- Browser: Playwright's own Chromium (`bunx playwright install chromium`).
+- Browser: Playwright's own Chromium (`bunx playwright install chromium`, or `firefox`,
+  `webkit`).
   To use another Chromium binary, e.g. a preinstalled one whose revision
   differs from the one this Playwright version pins, set
   `PW_CHROMIUM_PATH=/path/to/chrome`.
@@ -147,3 +159,33 @@ bun run test:e2e:report  # open the last HTML report
 The host page is a stub: it proves the bundle against the v14 API shapes and
 the real SFU, not against Foundry itself (its sockets, user activity, the real
 CameraViews template). That is the Foundry e2e tier's job.
+
+## SFU load test (`tests/e2e/load/`)
+
+Opens rooms of peers that all send microphone and camera and receive each
+other, then samples the server's `/proc` figures and each peer's `getStats()`.
+The peers run the real bundle in Chromium, as in the SFU e2e tier. It always
+starts its own SFU, a new one per step, and cannot be pointed at a running
+server.
+
+```sh
+just load-test              # rooms of 2, 4, 6, 8 and 10 peers
+just load-test 4,8,2x5      # a room of 4, a room of 8, two rooms of 5
+```
+
+The table goes to stdout and `test-results/load/results.md`, with the raw
+numbers in `results.json` and one file per step. A step fails, and is left out
+of the table, when any peer gets no data on one of its streams during the
+sample. Each run empties the directory first. Results from one machine are in
+[`server/README.md`](../server/README.md#capacity).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOAD_STEPS` | `2,4,6,8,10` | Set by the recipe's argument. |
+| `LOAD_WARMUP` | `15` | Seconds between the last peer joining and the sample, for the senders' bitrate to settle. |
+| `LOAD_SECONDS` | `20` | Length of the sample. |
+| `LOAD_VIEWERS` | `1` | Peers per room that decode what they receive. The others take the same packets but drop them before the decoder, so that the machine can hold more peers. "Viewed fps" and "Freezes" come from the viewers. |
+| `LOAD_WORKERS` | `1` | `MEDIASOUP_NUM_WORKERS` of the server under test. |
+
+Read "Host CPU" first. Close to 100% means that the browsers have used up the
+machine, and worse quality from there on says nothing about the SFU.

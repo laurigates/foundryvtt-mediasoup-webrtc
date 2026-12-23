@@ -16,6 +16,7 @@ TypeScript + bun + biome. Two parts:
 | `src/mediasoup-vtt.ts` | ESM entry (`esmodules`). Sets `CONFIG.WebRTC.clientClass` at import time, registers settings in `init`. Built to `dist/mediasoup-vtt.mjs` by Vite. |
 | `src/client/MediaSoupAVClient.ts` | The Foundry AVClient (`extends foundry.av.AVClient`). Maps AVMaster / AVSettings / CameraViews onto the transport core. |
 | `src/client/MediaSoupVTTClient.ts` | DOM-free transport core — WebSocket signaling, device, transports, producers/consumers, reconnect, ICE restart. Emits events. Talks to `server/`. |
+| `src/client/worldGlossary.ts` | Sends the names players can already see (actors, scenes) from a GM's client to Session Scribe through the SFU (ADR-005 glossary). |
 | `src/auth/*.ts` | Per-user SFU tokens (ADR-006): the minter (byte-identical to `server/src/token.rs`) and the broker that has a GM's browser issue them over the module socket. |
 | `src/ui/*.ts` | Settings registration, the AppV2 config dialog, the `renderSettingsConfig` help block, injected styles. |
 | `src/constants/index.ts` | `MODULE_ID` / settings keys / signaling message types — single source. |
@@ -49,6 +50,7 @@ AVSettings; do not add module settings for them.
 |------|---------|----|
 | Unit (`tests/unit/`, Vitest + happy-dom, v14-shaped test doubles) | `bun run test` | `ci.yml` |
 | SFU e2e (`tests/e2e/sfu/`, Playwright: real bundle on a Foundry stub page, real SFU, fake devices) | `just test-e2e` (builds first), or `bun run test:e2e` with `dist/` and `server/target/release/mediasoup-server` already built | `e2e.yml`, every PR |
+| SFU load (`tests/e2e/load/`, Playwright: rooms of real peers against a local SFU; prints numbers for `server/README.md` § Capacity) | `just load-test` (Linux, builds first) | none |
 | Foundry e2e (`tests/e2e/foundry/`, Playwright against a real felddy/foundryvtt server) | `bunx playwright test -c playwright.foundry.config.ts` after `tests/e2e/foundry/scripts/run-foundry.sh start` | `foundry-e2e.yml`, only when `FOUNDRY_USERNAME`/`FOUNDRY_PASSWORD` (optionally `FOUNDRY_LICENSE_KEY`, `FOUNDRY_ADMIN_KEY`) secrets exist; otherwise skipped with a warning |
 
 The Foundry e2e tier **has never run against real Foundry yet**. Until

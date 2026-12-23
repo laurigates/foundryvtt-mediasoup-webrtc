@@ -71,7 +71,12 @@ export const SIG_MSG_TYPES = {
   CONSUME: 'consume',
   CONSUMER_RESUME: 'consumerResume',
   CLOSE_CONSUMER: 'closeConsumer',
+  /** Names from the world for Session Scribe (ADR-005 glossary). */
+  GLOSSARY: 'glossary',
   // Notifications (server -> client)
+  /** A user joined the room, with or without media. */
+  PEER_JOINED: 'peerJoined',
+  PEER_LEFT: 'peerLeft',
   NEW_PRODUCER: 'newProducer',
   PRODUCER_CLOSED: 'producerClosed',
   PRODUCER_PAUSED: 'producerPaused',

@@ -1,7 +1,7 @@
 name: E2E (SFU)
 
 # Playwright e2e tier: the real module bundle (dist/mediasoup-vtt.mjs) runs in
-# Chromium with fake camera/microphone on a v14-shaped Foundry stub page and
+# Chromium, Firefox and WebKit with fake camera/microphone on a v14-shaped Foundry stub page and
 # exchanges audio/video through the real Rust SFU (server/). No Foundry license
 # or secrets needed, so it runs on every PR, forks included.
 
@@ -23,8 +23,20 @@ concurrency:
 
 jobs:
   sfu:
-    name: Playwright vs real SFU
-    runs-on: ubuntu-latest
+    name: Playwright vs real SFU (${{ matrix.browser }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chromium
+            os: ubuntu-latest
+          - browser: firefox
+            os: ubuntu-latest
+          # Playwright's macOS WebKit uses Apple's media stack, as Safari does;
+          # the Linux build has a different one (GStreamer).
+          - browser: webkit
+            os: macos-latest
     # An uncached mediasoup-sys build takes ~12 min; the suite stops itself
     # at playwright.config.ts globalTimeout (20 min) and writes its report.
     timeout-minutes: 50
@@ -38,6 +50,8 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: server
+          # The build is the slow part; keep it when only a test fails.
+          cache-on-failure: true
       - name: Build SFU (release)
         working-directory: server
         run: cargo build --release
@@ -45,26 +59,26 @@ jobs:
       # Playwright runs under `node` (its bin's shebang); pin the version the
       # suite is validated on (global WebSocket, import.meta.dirname).
       - name: Set up Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22.23.5
+          node-version: 22.24.0
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2.2.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Build module bundle
         run: bun run build
-      - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+      - name: Install Playwright browser
+        run: bunx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Run e2e suite
-        run: bun run test:e2e
+        run: bun run test:e2e --project=${{ matrix.browser }}-sfu
 
       - name: Upload Playwright report and SFU logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.browser }}
           path: |
             test-results/playwright-report/
             test-results/e2e/

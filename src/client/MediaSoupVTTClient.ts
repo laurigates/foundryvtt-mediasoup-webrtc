@@ -112,6 +112,14 @@ export interface IceRestartStarted {
   attempt: number;
 }
 
+/** A name from the world, for spelling (ADR-005 glossary). */
+export interface GlossaryEntry {
+  term: string;
+  kind: 'character' | 'npc' | 'place';
+  /** Part of the active scene. */
+  active: boolean;
+}
+
 /** A nudge relayed by the SFU from Session Scribe (ADR-005 inbound frames). */
 export interface NudgeReceived {
   /** Who sent it (a display name typed on the phone page side). */
@@ -141,6 +149,8 @@ export interface MediaSoupVTTClientEvents {
   stateChanged: StateChange;
   transportStateChanged: TransportStateChange;
   localTrackEnded: LocalTrackEnded;
+  /** {@link MediaSoupVTTClient.roomUserIds} changed. */
+  roomUsersChanged: undefined;
   reconnecting: ReconnectScheduled;
   iceRestart: IceRestartStarted;
   nudge: NudgeReceived;
@@ -346,6 +356,12 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
   readonly consumerToUserMap = new Map<string, string>();
   /** userId -> the current remote track of each kind. */
   readonly remoteUserTracks = new Map<string, Partial<Record<MediaKind, RemoteTrackInfo>>>();
+  /**
+   * The other users in the room, with or without media, or `null` when not
+   * connected or when the server is too old to report them. Kept through a
+   * reconnect until the new join replaces it.
+   */
+  roomUserIds: ReadonlySet<string> | null = null;
   readonly requestMap = new Map<string, PendingRequest>();
   requestIdCounter = 0;
 
@@ -552,7 +568,9 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       if (this.roomId) auth.roomId = this.roomId;
       if (this.userName) auth.userName = this.userName;
       try {
-        await this.request(SIG_MSG_TYPES.AUTHENTICATE, auth);
+        const joined = await this.request(SIG_MSG_TYPES.AUTHENTICATE, auth);
+        assertCurrent();
+        this.#setRoomUsers(Array.isArray(joined?.users) ? new Set(joined.users) : null);
       } catch (error) {
         if (error instanceof SignalingError && error.failure === 'server') {
           throw new AuthenticationError(`Authentication failed: ${error.message}`);
@@ -621,6 +639,7 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     // next connect() must start a fresh one instead of returning it.
     this.#connectPromise = null;
     this.#teardown();
+    this.#setRoomUsers(null);
     this.#setState('disconnected');
   }
 
@@ -959,6 +978,12 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     }
 
     switch (message.type) {
+      case SIG_MSG_TYPES.PEER_JOINED:
+        this.#updateRoomUser(message.userId, true);
+        break;
+      case SIG_MSG_TYPES.PEER_LEFT:
+        this.#updateRoomUser(message.userId, false);
+        break;
       case SIG_MSG_TYPES.NEW_PRODUCER:
         void this.handleNewRemoteProducer(message);
         break;
@@ -983,6 +1008,23 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
         if (message.error) log(`Server error: ${message.error}`, 'warn');
         else log(`Unhandled signaling message type: ${message.type}`, 'debug');
     }
+  }
+
+  // ==== Room presence ====
+
+  #setRoomUsers(users: ReadonlySet<string> | null): void {
+    if (users === this.roomUserIds) return;
+    this.roomUserIds = users;
+    this.emit('roomUsersChanged', undefined);
+  }
+
+  #updateRoomUser(userId: unknown, present: boolean): void {
+    if (typeof userId !== 'string' || !this.roomUserIds) return;
+    if (this.roomUserIds.has(userId) === present) return;
+    const users = new Set(this.roomUserIds);
+    if (present) users.add(userId);
+    else users.delete(userId);
+    this.#setRoomUsers(users);
   }
 
   async #createTransport(direction: TransportDirection): Promise<Transport> {
@@ -1051,6 +1093,7 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
         if (ice.timer) clearTimeout(ice.timer);
         ice.timer = null;
         ice.attempts = 0;
+        if (direction === 'send') this.#checkReceiveStarted();
         break;
       case 'disconnected':
         // ICE often recovers from a short network blip by itself.
@@ -1070,6 +1113,21 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     }
   }
 
+  /**
+   * Watch a receive transport that has consumers but has not begun to connect.
+   * WebKit offers a page too few ICE candidates until it captures a microphone
+   * or camera, so a transport that starts before that can stay in "new" for
+   * good, with no "failed" event. A connected send transport shows that the
+   * page captures and that the SFU is reachable, so a restart can succeed.
+   */
+  #checkReceiveStarted(): void {
+    const recv = this.recvTransport;
+    if (recv?.connectionState !== 'new' || this.consumers.size === 0) return;
+    if (this.sendTransport?.connectionState !== 'connected') return;
+    if (this.#ice.recv.timer || this.#ice.recv.restarting) return;
+    this.#scheduleIceCheck('recv', recv);
+  }
+
   /** After the grace period, restart ICE if the transport is still down. */
   #scheduleIceCheck(direction: TransportDirection, transport: Transport): void {
     const ice = this.#ice[direction];
@@ -1080,6 +1138,13 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       const state = transport.connectionState;
       if (state === 'disconnected' || state === 'failed') {
         void this.#restartIce(direction, transport);
+      } else if (state === 'new' && direction === 'recv' && this.consumers.size > 0) {
+        // Sending works, so do not drop it for a full reconnect.
+        if (ice.attempts < this.#icePolicy.maxRestarts) {
+          void this.#restartIce(direction, transport);
+        } else {
+          log('The receive transport does not start; no remote audio or video arrives.', 'warn');
+        }
       }
     }, this.#icePolicy.disconnectedGraceMs);
   }
@@ -1330,6 +1395,11 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
     }
   }
 
+  /** Tell Session Scribe, through the SFU, which names the world uses. */
+  sendGlossary(entries: readonly GlossaryEntry[]): void {
+    this.#notify(SIG_MSG_TYPES.GLOSSARY, { entries });
+  }
+
   /** Fire-and-forget request; failures are only logged. */
   #notify(type: string, payload: Record<string, unknown>): void {
     if (this.socket?.readyState !== WS_OPEN) return;
@@ -1453,6 +1523,7 @@ export class MediaSoupVTTClient extends TypedEmitter<MediaSoupVTTClientEvents> {
       this.consumers.set(consumer.id, consumer);
       this.producerToConsumerMap.set(producerId, consumer.id);
       this.consumerToUserMap.set(consumer.id, userId);
+      this.#checkReceiveStarted();
 
       const info: RemoteTrackInfo = {
         userId,
