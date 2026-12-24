@@ -26,7 +26,7 @@ bun install
 |--------|--------------|
 | `just dev` | Vite dev server, proxying to Foundry on `:30000` |
 | `just build` | `dist/mediasoup-vtt.mjs` plus the static assets |
-| `just check` | typecheck + build + lint (biome) + unit tests |
+| `just check` | typecheck + build + lint (biome) + unit tests with coverage |
 | `just format` | biome auto-format and auto-fix |
 | `just server-check` | `cargo fmt --check`, `clippy -D warnings`, `cargo test` |
 | `just test-e2e` | builds the bundle and the SFU, then the Playwright SFU e2e suite in Chromium (`just test-e2e firefox` or `webkit` for the others) |
