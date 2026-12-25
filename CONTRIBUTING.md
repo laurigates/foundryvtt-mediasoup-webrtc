@@ -16,6 +16,7 @@ explains what the module does; this file covers how to change it.
 
 ```sh
 bun install
+pre-commit install  # once per clone; runs the hooks on every commit
 ```
 
 ## Recipes
