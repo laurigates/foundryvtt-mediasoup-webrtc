@@ -112,8 +112,8 @@ defined in `src/constants/index.ts`; each request has a match arm in
   `getRouterRtpCapabilities`, `createWebRtcTransport`, `connectTransport`,
   `restartIce`, `produce`, `getProducers`, `closeProducer`, `pauseProducer`,
   `resumeProducer`, `consume`, `consumerResume`, `closeConsumer`.
-- Notifications: `newProducer`, `producerClosed`, `producerPaused`,
-  `producerResumed`.
+- Notifications: `peerJoined`, `peerLeft`, `newProducer`, `producerClosed`,
+  `producerPaused`, `producerResumed`.
 - Close code 4001: a newer connection for the same user replaced this one; the
   client does not reconnect.
 

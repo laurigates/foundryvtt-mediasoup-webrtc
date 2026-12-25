@@ -3,5 +3,10 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["./**/*.ts", "../../../playwright.config.ts"]
+  "include": [
+    "./**/*.ts",
+    "../load/**/*.ts",
+    "../../../playwright.config.ts",
+    "../../../playwright.load.config.ts"
+  ]
 }

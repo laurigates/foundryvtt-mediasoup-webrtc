@@ -113,9 +113,23 @@ the friend playing the phone user's character).
   `{"type":"nudge","from","text","nudgeId"}` to every peer whose `userId` is
   `toUserId` in room `roomId` (a user holds one connection per room; a newer
   tab replaces the older one).
-- An invalid frame, an unknown room or a user who is not in the room is
-  logged and dropped. Nothing is sent back to the receiver; the nudge text is
-  not logged.
+- The server answers every nudge it takes from the queue on the same socket:
+
+  ```json
+  {"type":"nudgeResult","version":1,"nudgeId":12,"delivered":true}
+  ```
+
+  `delivered` is `true` when the notification was queued for at least one
+  connection of that user, and `false` when the room is unknown or the user is
+  not in it. It does not prove that the player saw it: a browser that died
+  within the last keepalive window (about a minute) still counts as connected.
+- An invalid frame, or one dropped because the queue is full, is logged and
+  gets no answer, and an answer is lost when the tap disconnects first. The
+  receiver must treat a missing answer as "unknown", which is also what it gets
+  from a server older than `nudgeResult`. The nudge text is never logged.
+
+`nudgeResult` was added to version 1 later (2026-12-22). It needs no version
+bump: a receiver that does not know it ignores the frame.
 
 The module shows a delivered nudge as a notification and as a chat message
 whispered to the local user. The text is untrusted (it is typed on a phone),
@@ -123,3 +137,37 @@ so the module escapes it before it reaches HTML.
 
 `toUserId`, like `userId` in `streamStart`, is the client-supplied Foundry
 user id, so the same caveat under Negative applies.
+
+## Tap protocol v1: glossary
+
+Added 2026-12-22; no version bump, since a receiver that does not know the
+frame ignores it. It carries the live half of the scribe's glossary
+(ADR-0001 in `foundryvtt-session-scribe`), so the scribe needs no Foundry login.
+
+```json
+{"type":"glossary","version":1,"roomId":"waterdeep","entries":[{"term":"Volo","kind":"npc","active":true}]}
+```
+
+- A GM's client sends the signaling request `glossary` when it connects and,
+  within 2 s, when actors, tokens, scenes or users change the list. The server checks
+  the limits (500 entries, 80 characters each, no control characters) and
+  forwards it.
+- Each frame replaces the room's earlier list; an empty one clears it, which
+  the server also sends when the room empties. The server keeps only the latest
+  list of each room, so lists that change faster than the tap can send them are
+  skipped, not queued. After a reconnect it sends the latest ones again.
+- `kind` is `character`, `npc` or `place`. `active` marks the active scene and
+  listed actors with a token in it that is not hidden.
+- **Only names players can already see are sent**, because the scribe's phone
+  page is read by a player:
+  - actors on which every player has at least Limited ownership, and the
+    characters assigned to players
+  - the active scene, and scenes in the navigation bar on which every player has
+    at least Limited ownership, by their navigation name
+  - no token names: whether players have seen a token depends on walls, light
+    and fog, which the GM's client does not know
+- If the GM leaves while players stay, the last list remains until the room
+  empties or a GM returns.
+- The server does not know who is a GM and accepts the list from any
+  authenticated peer. A player could send false names; the effect is limited to
+  spelling.

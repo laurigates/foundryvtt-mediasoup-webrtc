@@ -7,6 +7,8 @@
  * - `authenticate` must be the first frame; checks the token; joins the peer
  *   to `roomId` and evicts an older peer of the same user with close code
  *   4001 (a `reconnect` join from another session is refused instead);
+ *   answers with the other users in the room, and announces the newcomer
+ *   with `peerJoined` (`peerLeft` once it is gone);
  * - `getRouterRtpCapabilities`, `createWebRtcTransport`, `restartIce` and
  *   `consume` answer with mediasoup-client's `testFakeParameters`;
  * - `produce` records the producer (born paused when asked) and broadcasts
@@ -55,6 +57,8 @@ export interface FakeSfuOptions {
   token?: string | null;
   /** Delay (ms) before each reply or notification is delivered. */
   latencyMs?: number;
+  /** Act like a server that predates `users` / `peerJoined` / `peerLeft`. */
+  withoutPresence?: boolean;
 }
 
 /** A rule that overrides the reply to the next matching request. */
@@ -75,6 +79,7 @@ export interface RequestOverride {
 export class FakeSfu {
   readonly token: string | null;
   latencyMs: number;
+  readonly withoutPresence: boolean;
   /** Every socket ever opened, in order. */
   readonly sockets: FakeWebSocket[] = [];
   readonly peers = new Map<FakeWebSocket, SfuPeer>();
@@ -89,6 +94,7 @@ export class FakeSfu {
   constructor(options: FakeSfuOptions = {}) {
     this.token = options.token === undefined ? 'secret' : options.token;
     this.latencyMs = options.latencyMs ?? 0;
+    this.withoutPresence = options.withoutPresence ?? false;
     const sfu = this;
     this.WebSocket = class BoundFakeWebSocket extends FakeWebSocket {
       constructor(url: string) {
@@ -171,7 +177,7 @@ export class FakeSfu {
         return fail(`User ${userId} is already connected from another session`);
       }
       for (const old of duplicates) {
-        this.removePeer(old);
+        this.removePeer(old, true);
         old.socket.serverClose(4001, 'Replaced by a newer connection for the same user');
       }
       peer = {
@@ -184,7 +190,13 @@ export class FakeSfu {
         consumers: new Map(),
       };
       this.peers.set(socket, peer);
-      return reply({});
+      if (this.withoutPresence) return reply({});
+      const users = [...this.peers.values()]
+        .filter((p) => p !== peer && p.roomId === roomId)
+        .map((p) => p.userId);
+      reply({ users });
+      if (duplicates.length === 0) this.broadcast(peer, { type: 'peerJoined', userId });
+      return;
     }
     if (!peer) return fail('Not authenticated');
 
@@ -324,12 +336,15 @@ export class FakeSfu {
     }
   }
 
-  removePeer(peer: SfuPeer): void {
+  removePeer(peer: SfuPeer, replaced = false): void {
     if (!this.peers.delete(peer.socket)) return;
     for (const producer of peer.producers.values()) {
       this.broadcast(peer, { type: 'producerClosed', producerId: producer.id });
     }
     peer.producers.clear();
+    if (!replaced && !this.withoutPresence) {
+      this.broadcast(peer, { type: 'peerLeft', userId: peer.userId });
+    }
   }
 
   /** Called when a socket closes, from either side. */

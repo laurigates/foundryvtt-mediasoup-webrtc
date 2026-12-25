@@ -77,6 +77,66 @@ describe('ICE recovery', () => {
     expect(sfu.lastSocket.sent[0]).toMatchObject({ type: 'authenticate', reconnect: true });
     core.disconnect();
   });
+
+  /** WebKit: receiving that starts before the page captures never leaves "new". */
+  describe('a receive transport that does not start', () => {
+    async function joinedOccupiedRoom() {
+      const other = createCore({ sfu, userId: 'userB' });
+      await other.core.connect();
+      await other.core.startLocalAudio(audioTrack());
+      const me = await connected();
+      await until(() => me.core.consumers.size === 1);
+      // FakeHandler reports "connecting" at once; WebKit's stuck one does not.
+      me.recv.setConnectionState('new');
+      return { ...me, other: other.core };
+    }
+
+    it('restarts its ICE once sending is connected', async () => {
+      const { core, other, send, recv, socket } = await joinedOccupiedRoom();
+      await flush(40);
+      expect(socket.requests('restartIce')).toHaveLength(0);
+      send.setConnectionState('connected');
+      await until(() => socket.requests('restartIce').length === 1);
+      expect(socket.requests('restartIce')[0]?.transportId).toBe(core.recvTransport?.id);
+      recv.setConnectionState('connected');
+      await flush(80);
+      expect(socket.requests('restartIce')).toHaveLength(1);
+      core.disconnect();
+      other.disconnect();
+    });
+
+    it('is left alone when it connects within the grace period', async () => {
+      const { core, other, send, recv, socket } = await joinedOccupiedRoom();
+      send.setConnectionState('connected');
+      recv.setConnectionState('connecting');
+      recv.setConnectionState('connected');
+      await flush(80);
+      expect(socket.requests('restartIce')).toHaveLength(0);
+      core.disconnect();
+      other.disconnect();
+    });
+
+    it('keeps the connection, and so the sending, when restarts do not help', async () => {
+      const { core, other, send, socket } = await joinedOccupiedRoom();
+      const sockets = sfu.sockets.length;
+      send.setConnectionState('connected');
+      await until(() => socket.requests('restartIce').length === 2);
+      await flush(120);
+      expect(socket.requests('restartIce')).toHaveLength(2);
+      expect(sfu.sockets).toHaveLength(sockets);
+      expect(core.isConnected).toBe(true);
+      core.disconnect();
+      other.disconnect();
+    });
+
+    it('is not touched while nobody else is in the room', async () => {
+      const { core, send, socket } = await connected();
+      send.setConnectionState('connected');
+      await flush(80);
+      expect(socket.requests('restartIce')).toHaveLength(0);
+      core.disconnect();
+    });
+  });
 });
 
 describe('reconnect after a signaling loss', () => {

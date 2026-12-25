@@ -7,7 +7,8 @@ use crate::room::{
 };
 use crate::signaling::*;
 use crate::tap::{
-    AudioTap, InboundTapCommand, TAP_INBOUND_QUEUE_CAPACITY, TAP_RTP_QUEUE_CAPACITY, run_forwarder,
+    AudioTap, GlossaryEntry, InboundTapCommand, TAP_INBOUND_QUEUE_CAPACITY, TAP_RTP_QUEUE_CAPACITY,
+    run_forwarder, validate_glossary,
 };
 use dashmap::DashMap;
 use futures_util::stream::SplitStream;
@@ -17,8 +18,8 @@ use mediasoup::worker::{WorkerLogLevel, WorkerLogTag, WorkerSettings};
 use mediasoup::worker_manager::WorkerManager;
 use serde_json::Value;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
@@ -101,6 +102,24 @@ fn required_str<'a>(message: &'a IncomingMessage, field: &str) -> Result<&'a str
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| MediaSoupError::InvalidRequest(format!("Missing {field}")))
+}
+
+/// Handle glossary: names from the Foundry world, passed on to the tap.
+/// Accepted from any peer, because the server does not know who is a GM; the
+/// names only help spelling. Checked and then discarded without a tap.
+fn handle_glossary(
+    tap: Option<&AudioTap>,
+    message: &IncomingMessage,
+    room_id: &str,
+) -> Result<Value> {
+    let entries = message.payload.get("entries").cloned().unwrap_or_default();
+    let entries: Vec<GlossaryEntry> = serde_json::from_value(entries)?;
+    validate_glossary(&entries)?;
+    if let Some(tap) = tap {
+        debug!("Glossary for room {}: {} names", room_id, entries.len());
+        tap.send_glossary(room_id, entries);
+    }
+    Ok(serde_json::json!({}))
 }
 
 /// Extract the room id from an `authenticate` frame. Absent or `null` means
@@ -224,8 +243,8 @@ fn load_tls_acceptor(tls: &TlsConfig) -> Result<TlsAcceptor> {
 
 /// Carry out one command the tap receiver sent back. A nudge goes, as a
 /// `nudge` notification, to every peer of its recipient in its room. Returns
-/// how many peers it reached; an unknown room or user is logged at debug and
-/// dropped.
+/// how many peers it was queued for; an unknown room or user is logged at debug
+/// and dropped.
 fn deliver_inbound(rooms: &DashMap<String, Arc<Room>>, command: InboundTapCommand) -> usize {
     match command {
         InboundTapCommand::Nudge(nudge) => {
@@ -253,13 +272,25 @@ fn deliver_inbound(rooms: &DashMap<String, Arc<Room>>, command: InboundTapComman
     }
 }
 
-/// Deliver tap commands until the forwarder drops its sender.
+/// Deliver tap commands until the forwarder drops its sender, answering each
+/// nudge with a `nudgeResult`.
+///
+/// Holds the tap and the rooms (which hold the tap) weakly: the forwarder stops
+/// when the tap's queues close, and this task stops when the forwarder does, so
+/// a strong reference would keep both alive after the server is dropped.
 async fn run_inbound(
-    rooms: Arc<DashMap<String, Arc<Room>>>,
+    rooms: Weak<DashMap<String, Arc<Room>>>,
     mut inbound: mpsc::Receiver<InboundTapCommand>,
+    tap: Weak<AudioTap>,
 ) {
     while let Some(command) = inbound.recv().await {
-        deliver_inbound(&rooms, command);
+        let InboundTapCommand::Nudge(nudge) = &command;
+        let nudge_id = nudge.nudge_id;
+        let (Some(rooms), Some(tap)) = (rooms.upgrade(), tap.upgrade()) else {
+            return;
+        };
+        let delivered = deliver_inbound(&rooms, command) > 0;
+        tap.send_nudge_result(nudge_id, delivered);
     }
 }
 
@@ -293,7 +324,11 @@ impl MediaSoupServer {
                     tap_config.url
                 );
                 tokio::spawn(run_forwarder(tap_config.clone(), receivers, inbound_tx));
-                tokio::spawn(run_inbound(rooms.clone(), inbound_rx));
+                tokio::spawn(run_inbound(
+                    Arc::downgrade(&rooms),
+                    inbound_rx,
+                    Arc::downgrade(&tap),
+                ));
                 Some(tap)
             }
             None => None,
@@ -537,7 +572,12 @@ impl MediaSoupServer {
         // client as a failed authenticate. This is sent before the outgoing
         // task starts, so it precedes any notification queued since the join.
         let reply = match &joined {
-            Ok(_) => request_id.map(|id| OutgoingMessage::response(id, serde_json::json!({}))),
+            // Listed after the join: a user who joins or leaves from here on is
+            // also announced by a queued notification.
+            Ok(room) => request_id.map(|id| {
+                let users = room.list_users_except(&peer.user_id);
+                OutgoingMessage::response(id, serde_json::json!({ "users": users }))
+            }),
             Err(e) => request_id.map(|id| OutgoingMessage::error(id, e.to_string())),
         };
         let replied = match reply {
@@ -862,6 +902,7 @@ impl MediaSoupServer {
             "closeConsumer" => self.handle_close_consumer(&message, peer, room),
             "pauseProducer" => self.handle_pause_producer(&message, peer).await,
             "resumeProducer" => self.handle_resume_producer(&message, peer).await,
+            "glossary" => handle_glossary(self.tap.as_deref(), &message, &room.id),
             other => Err(MediaSoupError::InvalidRequest(format!(
                 "Unknown method: {other}"
             ))),
@@ -1171,6 +1212,9 @@ impl MediaSoupServer {
             .is_some()
         {
             info!("Removed empty room {} (router released)", room_id);
+            if let Some(tap) = &self.tap {
+                tap.send_glossary(room_id, Vec::new());
+            }
         }
     }
 }
@@ -1307,6 +1351,7 @@ mod tests {
         let (tx_b, mut rx_b) = mpsc::channel(PEER_QUEUE_CAPACITY);
         room.add_peer(Arc::new(Peer::new("user-a".to_string(), tx_a)));
         room.add_peer(Arc::new(Peer::new("user-b".to_string(), tx_b)));
+        let _ = rx_a.try_recv(); // peerJoined (user-b)
         let rooms = DashMap::new();
         rooms.insert("world".to_string(), room);
 
@@ -1336,6 +1381,98 @@ mod tests {
         assert_eq!(deliver_inbound(&rooms, nudge("other-world", "user-a")), 0);
         assert_eq!(deliver_inbound(&rooms, nudge("world", "nobody")), 0);
         assert!(rx_a.try_recv().is_err());
+    }
+
+    #[test]
+    fn glossary_request_reaches_the_tap() {
+        use crate::tap::AudioTap;
+        let request = |entries: serde_json::Value| {
+            IncomingMessage::parse(
+                &serde_json::json!({"type": "glossary", "entries": entries}).to_string(),
+            )
+            .expect("valid frame")
+        };
+        let (tap, mut receivers) = AudioTap::new(1);
+        let good = request(serde_json::json!([{"term": "Volo", "kind": "npc"}]));
+        super::handle_glossary(Some(&tap), &good, "world").expect("accepted");
+        let sent = receivers.glossaries.borrow_and_update().clone();
+        assert_eq!(sent["world"][0].term, "Volo");
+        assert!(!sent["world"][0].active);
+
+        super::handle_glossary(None, &good, "world").expect("ignored without a tap");
+        for bad in [
+            serde_json::json!([{"term": " ", "kind": "npc"}]),
+            serde_json::json!([{"term": "Volo", "kind": "god"}]),
+            serde_json::json!("Volo"),
+            serde_json::Value::Null,
+        ] {
+            assert!(super::handle_glossary(Some(&tap), &request(bad), "world").is_err());
+        }
+        assert!(!receivers.glossaries.has_changed().expect("open"));
+    }
+
+    /// Every nudge is answered on the tap, and the task does not keep the tap
+    /// alive once the server drops it.
+    #[tokio::test]
+    async fn nudges_are_answered_with_a_result() {
+        use crate::room::{PEER_QUEUE_CAPACITY, Peer, Room};
+        use crate::tap::{AudioTap, InboundTapCommand, Nudge, TapEvent};
+        use dashmap::DashMap;
+        use mediasoup::worker::WorkerSettings;
+        use mediasoup::worker_manager::WorkerManager;
+        use std::sync::Arc;
+        use tokio::sync::mpsc;
+
+        let manager = WorkerManager::new();
+        let worker = manager
+            .create_worker(WorkerSettings::default())
+            .await
+            .expect("failed to spawn mediasoup worker");
+        // Tapped, as in production: the room holds the tap too.
+        let (tap, mut receivers) = AudioTap::new(1);
+        let room = Arc::new(
+            Room::with_tap("world".to_string(), &worker, Some(tap.clone()))
+                .await
+                .expect("failed to create room"),
+        );
+        let (tx, _rx) = mpsc::channel(PEER_QUEUE_CAPACITY);
+        room.add_peer(Arc::new(Peer::new("user-a".to_string(), tx)));
+        let rooms = Arc::new(DashMap::new());
+        rooms.insert("world".to_string(), room);
+
+        let (commands, inbound) = mpsc::channel(4);
+        let task = tokio::spawn(super::run_inbound(
+            Arc::downgrade(&rooms),
+            inbound,
+            Arc::downgrade(&tap),
+        ));
+        for (nudge_id, to) in [(1, "user-a"), (2, "nobody")] {
+            commands
+                .send(InboundTapCommand::Nudge(Nudge {
+                    room_id: "world".to_string(),
+                    to_user_id: to.to_string(),
+                    from: "Lauri".to_string(),
+                    text: "Your call".to_string(),
+                    nudge_id,
+                }))
+                .await
+                .expect("run_inbound is running");
+        }
+        for (nudge_id, delivered) in [(1, true), (2, false)] {
+            assert_eq!(
+                receivers.control.recv().await,
+                Some(TapEvent::NudgeResult {
+                    nudge_id,
+                    delivered
+                })
+            );
+        }
+
+        drop(rooms);
+        drop(tap);
+        assert_eq!(receivers.control.recv().await, None, "the tap is gone");
+        drop(commands);
+        task.await.expect("run_inbound ends with its queue");
     }
 
     /// A scratch directory under the system temp dir, removed on drop.

@@ -50,11 +50,15 @@ export interface InboundCounters {
   totalSamplesDuration: number;
 }
 
-/** A user's tile frame as luma (see `frame()` in the host stub). */
+/** A user's tile frame (see `frame()` in the host stub). */
 export interface Frame {
   mean: number;
   std: number;
   luma: number[];
+  /** Red, green and blue of every pixel, flat. */
+  rgb: number[];
+  /** Mean distance of the pixels from grey: 0 for a black, grey or white frame. */
+  colour: number;
   currentTime: number;
 }
 
@@ -103,6 +107,8 @@ export interface PeerOptions {
   /** Auth token; defaults to the shared SFU's token. */
   token?: string;
   voice?: 'always' | 'activity' | 'ptt';
+  /** Runs in the page before any of its own scripts. */
+  initScript?: () => void;
 }
 
 export class Peer {
@@ -270,14 +276,15 @@ export class Peer {
   }
 
   /**
-   * The tile shows real camera pictures: not a uniform (black) frame, and
-   * the picture changes over time. Chromium's fake camera draws a moving
-   * pattern; a disabled video track sends black frames that still decode.
+   * The tile shows real camera pictures: a pattern or a colour rather than a
+   * black frame, and it changes over time. A disabled video track sends black
+   * frames that still decode.
    */
   async expectVideoContent(userId: string): Promise<void> {
+    const notBlank = (frame: Frame | null) => Math.max(frame?.std ?? 0, frame?.colour ?? 0);
     await expect
-      .poll(async () => (await this.frame(userId))?.std ?? 0, {
-        message: `${this.user}: ${userId}'s tile shows a non-uniform picture (luma std-dev)`,
+      .poll(async () => notBlank(await this.frame(userId)), {
+        message: `${this.user}: ${userId}'s tile shows a pattern or a colour`,
         timeout: 15_000,
       })
       .toBeGreaterThan(8);
@@ -288,10 +295,11 @@ export class Peer {
     expect(second, `${userId}'s tile still has a frame`).not.toBeNull();
     if (!first || !second) return;
     const diff =
-      first.luma.reduce((acc, y, i) => acc + Math.abs(y - (second.luma[i] ?? 0)), 0) /
-      first.luma.length;
-    expect(diff, `${userId}'s picture changes between frames (mean |Δluma|)`).toBeGreaterThan(0.5);
-    expect(second.std, `${userId}'s later frame is not uniform`).toBeGreaterThan(8);
+      first.rgb.reduce((acc, value, i) => acc + Math.abs(value - (second.rgb[i] ?? 0)), 0) /
+      first.rgb.length;
+    // A frozen picture gives exactly 0; WebKit's mostly static test pattern about 0.3.
+    expect(diff, `${userId}'s picture changes between frames (mean |Δrgb|)`).toBeGreaterThan(0.1);
+    expect(notBlank(second), `${userId}'s later frame is not blank`).toBeGreaterThan(8);
   }
 
   /**
@@ -326,6 +334,27 @@ export class Peer {
     await this.expectVideoContent(userId);
   }
 
+  /** Raw WebRTC stats of both transports, for the log of a failed test. */
+  webrtcStats(): Promise<string> {
+    return this.page.evaluate(async () => {
+      const t = window.game.webrtc.client.transport;
+      const wanted =
+        /^(inbound-rtp|outbound-rtp|remote-inbound-rtp|media-source|codec|transport|candidate-pair|local-candidate|remote-candidate)$/;
+      const lines: string[] = [];
+      for (const [name, transport] of [
+        ['send', t.sendTransport],
+        ['recv', t.recvTransport],
+      ]) {
+        if (!transport || transport.closed) continue;
+        lines.push(`${name} transport: ${transport.connectionState}`);
+        for (const stat of (await transport.getStats()).values()) {
+          if (wanted.test(stat.type)) lines.push(`${name} ${JSON.stringify(stat)}`);
+        }
+      }
+      return lines.join('\n');
+    });
+  }
+
   async close(): Promise<void> {
     await this.context.close();
   }
@@ -337,25 +366,46 @@ export interface PeerFactory {
   readonly world: string;
 }
 
-async function openPeer(browser: Browser, world: string, options: PeerOptions): Promise<Peer> {
+export async function openPeer(
+  browser: Browser,
+  world: string,
+  options: PeerOptions,
+): Promise<Peer> {
   const baseUrl = process.env.E2E_BASE_URL;
   if (!baseUrl) throw new Error('E2E_BASE_URL is not set; is the global setup running?');
-  const context = await browser.newContext({ permissions: ['camera', 'microphone'] });
-  const page = await context.newPage();
-  const peer = new Peer(options.user, context, page);
-  const query = new URLSearchParams({
-    user: options.user,
-    users: (options.users ?? [options.user]).join(','),
-    world,
-    sfu: options.sfuUrl ?? process.env.E2E_SFU_URL ?? '',
-    token: options.token ?? process.env.E2E_SFU_TOKEN ?? '',
-    voice: options.voice ?? 'always',
-  });
-  await page.goto(`${baseUrl}/?${query}`);
-  await page.waitForFunction(() => window.__e2e?.ready || window.__e2e?.bootError);
-  const bootError = await page.evaluate(() => window.__e2e.bootError);
-  if (bootError) throw new Error(`Host page boot failed for ${options.user}: ${bootError}`);
-  return peer;
+  // Playwright's Firefox does not know these permission names; it is granted by
+  // the preferences in playwright.config.ts.
+  const engine = browser.browserType().name();
+  // WebKit lets one page of a browser capture at a time and mutes the others,
+  // so there every peer gets its own browser, as players have.
+  const own = engine === 'webkit' ? await browser.browserType().launch() : undefined;
+  const context = await (own ?? browser).newContext(
+    engine === 'firefox' ? {} : { permissions: ['camera', 'microphone'] },
+  );
+  // `Peer#close` closes the context; its browser goes with it.
+  if (own) context.once('close', () => void own.close());
+  try {
+    if (options.initScript) await context.addInitScript(options.initScript);
+    const page = await context.newPage();
+    const peer = new Peer(options.user, context, page);
+    const query = new URLSearchParams({
+      user: options.user,
+      users: (options.users ?? [options.user]).join(','),
+      world,
+      sfu: options.sfuUrl ?? process.env.E2E_SFU_URL ?? '',
+      token: options.token ?? process.env.E2E_SFU_TOKEN ?? '',
+      voice: options.voice ?? 'always',
+    });
+    await page.goto(`${baseUrl}/?${query}`);
+    await page.waitForFunction(() => window.__e2e?.ready || window.__e2e?.bootError);
+    const bootError = await page.evaluate(() => window.__e2e.bootError);
+    if (bootError) throw new Error(`Host page boot failed for ${options.user}: ${bootError}`);
+    return peer;
+  } catch (error) {
+    // The caller never gets this peer, so nothing else would close it.
+    await context.close();
+    throw error;
+  }
 }
 
 export const test = base.extend<{ peers: PeerFactory }>({
@@ -381,7 +431,8 @@ export const test = base.extend<{ peers: PeerFactory }>({
         .join(' ')
         .replace(/[^a-z0-9]+/gi, '-');
       for (const peer of opened) {
-        const body = peer.logs.join('\n');
+        const stats = await peer.webrtcStats().catch((error) => `no WebRTC stats: ${error}`);
+        const body = [...peer.logs, stats].join('\n');
         await testInfo.attach(`console-${peer.user}.log`, { body, contentType: 'text/plain' });
         appendFileSync(
           path.join(LOG_DIR, `failed-${slug}-r${testInfo.retry}-${peer.user}.log`),
