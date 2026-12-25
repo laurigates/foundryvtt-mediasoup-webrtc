@@ -119,73 +119,19 @@ cp -r dist/. /path/to/foundrydata/Data/modules/mediasoup-vtt/
 4. Each user chooses their microphone, camera, voice mode and push-to-talk
    key in **Configure Audio/Video** as usual.
 
-## Settings
+## Documentation
 
-| Setting | Key | Scope | Notes |
-|---------|-----|-------|-------|
-| MediaSoup Server WebSocket URL | `mediaSoupServerUrl` | world | `ws://` or `wss://`. Changing it reconnects every connected user. |
-| MediaSoup Server Auth Token | `mediaSoupAuthToken` | world | Legacy: the server's `MEDIASOUP_AUTH_TOKEN`. A non-empty value is sent instead of a per-user token. Changing it reconnects every connected user. |
-| Per-user Token Signing Key | `mediaSoupSigningKey` | client | GM only, set in the configuration dialog: the server's `MEDIASOUP_SIGNING_KEY`. Kept in that browser only. |
-| MediaSoupVTT Debug Logging | `debugLogging` | client | Verbose console logging. |
-| Allow session transcription | `transcriptionConsent` | client | Off by default. Each player opts in for themselves; the server's audio tap ([ADR-005](docs/blueprint/adrs/ADR-005-audio-tap-for-session-transcription.md)) only forwards consenting players' microphones. Changing it reconnects that player. |
-
-The configuration menu (GM only) edits the URL, the token and the signing
-key in one dialog. The module's section on the Settings page shows the
-connection status.
-
-The shared token is a world setting, so every user in the world can read it,
-and anyone holding it can connect as any user. The signing key fixes that: a
-GM's browser that holds it signs a token for each player's own user, sent to
-that player alone, and the player keeps it for seven days. To switch: set
-`MEDIASOUP_SIGNING_KEY` on the server and unset `MEDIASOUP_AUTH_TOKEN`, enter
-the same key in the dialog as a GM, and clear the shared token there. Each
-player then needs a GM with the key online once before joining A/V.
-
-## Troubleshooting
-
-- **No connection:** check the URL, the token, and that TCP 3000 (or your
-  `MEDIASOUP_LISTEN_ADDR` port) is reachable. With **Debug Logging** on, the
-  browser console shows each signaling step.
-- **Connected but no audio or video:** usually the announced IP or the RTC
-  port range. `MEDIASOUP_ANNOUNCED_IP` must be an address the players can
-  reach, and the RTC ports must be open (UDP, and TCP for the fallback).
-- **The dock shows no tiles:** check that the conference mode in Configure
-  Audio/Video is not Disabled and that the browser has camera and microphone
-  permission.
-- **One user sees the other's video, the other does not:** if the missing
-  tile shows only the avatar (or no tile at all) while the user is
-  connected, the viewing browser has that user hidden or muted. Core keeps
-  this per browser (the hide and mute buttons on a tile), and it survives
-  from earlier A/V setups. Check in that browser's console, then clear it:
-
-  ```js
-  game.webrtc.settings.client.users[game.users.getName("Name").id]
-  ```
-
-  ```js
-  const id = game.users.getName("Name").id; await game.webrtc.settings.set("client", `users.${id}.hidden`, false); await game.webrtc.settings.set("client", `users.${id}.muted`, false); game.webrtc.render();
-  ```
-- **"You cannot use Audio/Video calls unless your Foundry VTT server is using
-  SSL certificates":** Configure Audio/Video checks for a literal `https:`
-  page, so it refuses a plain `http://localhost` development server even
-  though the browser allows camera access there. The A/V client itself has
-  no such check; as the GM, set the mode from the console and reload:
-
-  ```js
-  const cur = game.settings.get("core", "rtcWorldSettings"); await game.settings.set("core", "rtcWorldSettings", { ...(cur.toObject?.() ?? cur), mode: (foundry.av?.AVSettings ?? AVSettings).AV_MODES.AUDIO_VIDEO });
-  ```
-
-  Or serve Foundry over TLS (`sslCert` / `sslKey` in `options.json`).
-- **Server-side symptoms** (users joining and leaving in a loop, port
-  conflicts, reverse-proxy checks): see
-  [`server/README.md` Troubleshooting](server/README.md#troubleshooting).
+| Page | Covers |
+|---|---|
+| [Settings](docs/settings.md) | Every module setting, the shared token and the per-user signing key |
+| [Troubleshooting](docs/troubleshooting.md) | No connection, no audio or video, missing tiles, HTTPS |
 
 ## Development
 
 ```sh
 bun install
 just dev             # Vite dev server, proxies to Foundry on :30000
-just check           # typecheck + build + lint + unit tests (the local gate)
+just check           # typecheck + build + lint + unit tests with coverage (the local gate)
 just server-check    # cargo fmt --check, clippy -D warnings, cargo test
 ```
 

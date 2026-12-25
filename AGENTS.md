@@ -41,7 +41,7 @@ AVSettings; do not add module settings for them.
 
 - `just dev` — Vite dev server (proxies to Foundry on :30000 with HMR).
 - `just build` — build `dist/mediasoup-vtt.mjs` + static assets.
-- `just check` — **the local gate**: `typecheck` + `build` + `lint` (biome) + `test` (vitest). Must pass before pushing.
+- `just check` — **the local gate**: `typecheck` + `build` + `lint` (biome) + `coverage` (vitest). Must pass before pushing.
 - `just server-check` — `cargo fmt --check` + `clippy -D warnings` + `cargo test` for the Rust SFU.
 
 ## Test tiers

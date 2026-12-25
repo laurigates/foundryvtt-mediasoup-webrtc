@@ -19,7 +19,7 @@
     "test:e2e:report": "playwright show-report test-results/playwright-report",
     "test:server": "cd server && cargo test",
     "build:server": "cd server && cargo build --release",
-    "check": "bun run typecheck && bun run build && bun run lint && bun run test"
+    "check": "bun run typecheck && bun run build && bun run lint && bun run test:coverage"
   },
   "keywords": [
     "foundryvtt",
