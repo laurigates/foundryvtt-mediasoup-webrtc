@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 coverage/
+reports/mutation/
+.stryker-tmp/
+mutants.out*/
 *.log
 
 # Editor

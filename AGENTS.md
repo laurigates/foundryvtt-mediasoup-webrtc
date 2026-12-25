@@ -52,6 +52,7 @@ AVSettings; do not add module settings for them.
 | SFU e2e (`tests/e2e/sfu/`, Playwright: real bundle on a Foundry stub page, real SFU, fake devices) | `just test-e2e` (builds first), or `bun run test:e2e` with `dist/` and `server/target/release/mediasoup-server` already built | `e2e.yml`, every PR |
 | SFU load (`tests/e2e/load/`, Playwright: rooms of real peers against a local SFU; prints numbers for `server/README.md` § Capacity) | `just load-test` (Linux, builds first) | none |
 | Foundry e2e (`tests/e2e/foundry/`, Playwright against a real felddy/foundryvtt server) | `bunx playwright test -c playwright.foundry.config.ts` after `tests/e2e/foundry/scripts/run-foundry.sh start` | `foundry-e2e.yml`, only when `FOUNDRY_USERNAME`/`FOUNDRY_PASSWORD` (optionally `FOUNDRY_LICENSE_KEY`, `FOUNDRY_ADMIN_KEY`) secrets exist; otherwise skipped with a warning |
+| Mutation (Stryker for `src/`, cargo-mutants for `server/src/`): lists code changes no test catches; see `tests/README.md` § Mutation tests | `just mutation`, `just server-mutation` | `mutation.yml`: client weekly, server on PRs for the changed lines |
 
 The Foundry e2e tier **has never run against real Foundry yet**. Until
 `foundry-e2e.yml` has a green 14.368 run, nothing proves the module works on

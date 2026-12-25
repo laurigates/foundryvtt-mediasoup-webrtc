@@ -30,12 +30,31 @@ them when new tests push coverage up, and never lower them to make a run pass:
 
 | Scope | Statements | Branches | Functions | Lines |
 |-------|-----------|----------|-----------|-------|
-| global (`src/**`) | 82 | 71 | 85 | 86 |
-| `src/client/MediaSoupAVClient.ts` | 83 | 73 | 85 | 87 |
-| `src/ui/**` | 92 | 74 | 92 | 93 |
+| global (`src/**`) | 90 | 82 | 93 | 94 |
+| `src/client/MediaSoupAVClient.ts` | 89 | 82 | 90 | 92 |
+| `src/ui/**` | 93 | 76 | 93 | 93 |
 
 Coverage counts only lines that the unit doubles reach. It says nothing about
 real media flow, which only the e2e tiers prove.
+
+## Mutation tests
+
+Coverage shows that a line ran, not that a test would notice it breaking.
+Mutation tests change the code in small ways and list each change that no test
+catches.
+
+```sh
+just mutation                                    # client, all of src/ (Stryker)
+just mutation --mutate src/client/worldGlossary.ts   # one file
+just server-mutation                             # SFU (cargo-mutants)
+```
+
+`mutation.yml` runs the client weekly and on demand (it is too long for every
+PR), and fails below `thresholds.break` in `stryker.config.json`, a ratchet like
+the coverage thresholds. The server runs on each PR that touches `server/src/`,
+for the changed lines only. Add the missing test for a survivor; leave it, or
+exclude it in `server/.cargo/mutants.toml`, only when no test could tell the
+difference.
 
 ## SFU e2e tier (`tests/e2e/sfu/`)
 

@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { resetTokenBroker } from '../../src/auth/index';
 import { mintToken } from '../../src/auth/token';
-import { relayIceServers } from '../../src/client/MediaSoupAVClient';
+import { changedKeys, relayIceServers } from '../../src/client/MediaSoupAVClient';
 import { FakeSfu } from './helpers/fake-ws';
 import {
   AVSettings,
@@ -83,6 +83,9 @@ describe("core's Relay Server setting", () => {
     expect(relayIceServers({ ...custom, url: '' })).toEqual([]);
     expect(relayIceServers({ ...custom, username: '' })).toEqual([]);
     expect(relayIceServers({ ...custom, password: '' })).toEqual([]);
+    for (const field of ['url', 'username', 'password']) {
+      expect(relayIceServers({ ...custom, [field]: 5 }), field).toEqual([]);
+    }
     expect(relayIceServers(undefined)).toEqual([]);
   });
 
@@ -819,5 +822,137 @@ describe('failures and teardown', () => {
       expect.stringContaining('Reconnected to the MediaSoup server.'),
       undefined,
     );
+  });
+
+  it('tells the user when it gives up reconnecting, and drops the remote streams', async () => {
+    const { master, client } = av();
+    await master.connect();
+    const remote = await remotePeer();
+    await remote.startLocalAudio(audioTrack());
+    await until(() => client.getMediaStreamForUser(REMOTE_USER_ID) !== null);
+    sfu.override({ type: 'authenticate', error: 'Room is full', times: 100 });
+    sfu.sockets[0]?.serverClose(1006);
+    await until(() => env.notifications.error.mock.calls.length > 0, 3000);
+    expect(env.notifications.error).toHaveBeenCalledWith(expect.stringContaining('Room is full'), {
+      permanent: true,
+    });
+    expect(client.getMediaStreamForUser(REMOTE_USER_ID)).toBeNull();
+    expect(client.getLevelsStreamForUser(REMOTE_USER_ID)).toBeNull();
+  });
+
+  it('says so when a newer session of the same user takes over', async () => {
+    const { master, client } = av();
+    await master.connect();
+    env.notifications.warn.mockClear();
+    sfu.sockets[0]?.serverClose(4001, 'Replaced');
+    expect(env.notifications.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('newer session'),
+      undefined,
+    );
+    expect(env.notifications.error).not.toHaveBeenCalled();
+    expect(client.isConnected).toBe(false);
+  });
+
+  it('captures again when a device disappears', async () => {
+    const { master, client } = av({ settings: { voiceMode: 'always' } });
+    await master.connect();
+    await flush(20);
+    const mic = localTrack(client, 'audio');
+    (mic as any).remoteStop();
+    await until(() => gum().mock.calls.length === 2);
+    await flush(20);
+    expect(localTrack(client, 'audio')).not.toBe(mic);
+    expect(localTrack(client, 'audio')?.readyState).toBe('live');
+    expect(client.transport.getProducer('mic')?.track).toBe(localTrack(client, 'audio'));
+  });
+
+  it('warns, and counts as muted, when the microphone cannot be opened again on unmute', async () => {
+    const { master, client, settings } = av();
+    await master.connect();
+    await flush(20);
+    settings.set('client', `users.${LOCAL_USER_ID}.muted`, true);
+    await until(() => localProducer('audio') === undefined);
+    await flush(20);
+    mediaFakes().failKinds.add('audio');
+    settings.set('client', `users.${LOCAL_USER_ID}.muted`, false);
+    await until(() => env.notifications.warn.mock.calls.length > 0);
+    expect(env.notifications.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not access your camera or microphone: No microphone'),
+      undefined,
+    );
+    expect(client.isAudioEnabled()).toBe(false);
+    expect(client.isVideoEnabled()).toBe(true);
+  });
+
+  it('stops tracks that arrive after a disconnect', async () => {
+    const { master, client } = av();
+    mediaFakes().delayMs = 30;
+    try {
+      const before = mediaFakes().created.length;
+      const connecting = master.connect();
+      await until(() => gum().mock.calls.length === 1);
+      await client.disconnect();
+      expect(await connecting).toBe(false);
+      await flush(50);
+      const late = mediaFakes().created.slice(before);
+      expect(late.map((t) => t.readyState)).toEqual(['ended', 'ended']);
+      expect(client.localStream).toBeNull();
+    } finally {
+      mediaFakes().delayMs = 0;
+    }
+  });
+
+  it('destroy() leaves the room, frees the devices and ignores later hooks', async () => {
+    const { master, client } = av();
+    await master.connect();
+    const tracks = client.localStream?.getTracks() ?? [];
+    client.destroy();
+    expect(client.isConnected).toBe(false);
+    expect(tracks.map((t) => t.readyState)).toEqual(['ended', 'ended']);
+    const render = vi.spyOn(client, 'render');
+    (globalThis as any).Hooks.callAll('userConnected', { id: REMOTE_USER_ID }, true);
+    client.transport.emit('roomUsersChanged' as never, undefined as never);
+    expect(render).not.toHaveBeenCalled();
+  });
+});
+
+describe('users joining and leaving the world', () => {
+  it('a newcomer is told our audio/video state; leaving, or our own join, only redraws', async () => {
+    const { master, client } = av();
+    const { broadcastActivity } = env.game.user;
+    (globalThis as any).Hooks.callAll('userConnected', { id: REMOTE_USER_ID }, true);
+    broadcastActivity.mockClear();
+    (globalThis as any).Hooks.callAll('userConnected', { id: REMOTE_USER_ID }, true);
+    // Not connected yet: nothing to tell.
+    expect(broadcastActivity).not.toHaveBeenCalled();
+
+    await master.connect();
+    await flush(20);
+    broadcastActivity.mockClear();
+    const render = vi.spyOn(client, 'render');
+    (globalThis as any).Hooks.callAll('userConnected', { id: REMOTE_USER_ID }, true);
+    expect(broadcastActivity).toHaveBeenCalledExactlyOnceWith({
+      av: { muted: false, hidden: false },
+    });
+    (globalThis as any).Hooks.callAll('userConnected', { id: REMOTE_USER_ID }, false);
+    (globalThis as any).Hooks.callAll('userConnected', { id: LOCAL_USER_ID }, true);
+    expect(broadcastActivity).toHaveBeenCalledTimes(1);
+    expect(render).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('changedKeys', () => {
+  it('lists the dotted path of every leaf, and of empty objects', () => {
+    const changed = {
+      client: { voice: { mode: 'ptt' }, users: {} },
+      world: { list: [1] },
+      x: null,
+    };
+    expect([...changedKeys(changed)].sort()).toEqual([
+      'client.users',
+      'client.voice.mode',
+      'world.list',
+      'x',
+    ]);
   });
 });

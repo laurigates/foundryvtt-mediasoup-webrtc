@@ -159,4 +159,16 @@ mod tests {
         assert_eq!(limiter.total(), 0);
         assert!(limiter.counts.lock().unwrap().per_ip.is_empty());
     }
+
+    #[test]
+    fn the_refusal_names_the_limit() {
+        assert_eq!(
+            LimitExceeded::Total(200).to_string(),
+            "server connection limit (200) reached"
+        );
+        assert_eq!(
+            LimitExceeded::PerIp(20).to_string(),
+            "per-IP connection limit (20) reached"
+        );
+    }
 }
