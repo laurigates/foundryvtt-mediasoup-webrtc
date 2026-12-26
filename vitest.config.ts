@@ -23,25 +23,25 @@ export default defineConfig({
       exclude: ['src/**/*.d.ts'],
       reporter: ['text', 'lcov', 'json-summary'],
       reportsDirectory: 'coverage',
-      // Measured 2026-10 (statements / branches / functions / lines): all
-      // 83.9 / 72.9 / 87.0 / 87.9; MediaSoupAVClient 85.9 / 75.3 / 87.3 / 89.1;
-      // src/ui 94.6 / 76.3 / 94.7 / 95.1. src/client as a whole sits at the
+      // Measured 2026-12 (statements / branches / functions / lines): all
+      // 92.5 / 84.7 / 95.5 / 96.0; MediaSoupAVClient 91.0 / 84.4 / 92.0 / 94.1;
+      // src/ui 95.2 / 78.5 / 95.2 / 95.7. src/client as a whole sits at the
       // global level, so it gets no separate glob; the AVClient and the UI do.
       thresholds: {
-        statements: 82,
-        branches: 71,
-        functions: 85,
-        lines: 86,
+        statements: 90,
+        branches: 82,
+        functions: 93,
+        lines: 94,
         'src/client/MediaSoupAVClient.ts': {
-          statements: 83,
-          branches: 73,
-          functions: 85,
-          lines: 87,
+          statements: 89,
+          branches: 82,
+          functions: 90,
+          lines: 92,
         },
         'src/ui/**': {
-          statements: 92,
-          branches: 74,
-          functions: 92,
+          statements: 93,
+          branches: 76,
+          functions: 93,
           lines: 93,
         },
       },

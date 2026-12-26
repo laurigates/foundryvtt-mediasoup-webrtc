@@ -787,12 +787,11 @@ async fn per_user_tokens_stop_impersonation() {
     config.auth_token = None;
     config.signing_key = Some(KEY.to_string());
     let addr = serve(new_server(config).await).await;
-    let token_for = |user: &str, room: &str| {
-        let exp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            + 3600;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token_until = |user: &str, room: &str, exp: u64| {
         mint(
             KEY.as_bytes(),
             &Claims {
@@ -802,6 +801,7 @@ async fn per_user_tokens_stop_impersonation() {
             },
         )
     };
+    let token_for = |user: &str, room: &str| token_until(user, room, now + 3600);
 
     let mut victim = Client::connect(addr, "victim").await;
     victim
@@ -827,6 +827,16 @@ async fn per_user_tokens_stop_impersonation() {
         .err(
             "authenticate",
             json!({ "token": token_for("user-b", "other-world"), "roomId": ROOM }),
+        )
+        .await;
+    assert!(e.contains("Invalid authentication token"), "{e}");
+
+    // A token of their own that ran out an hour ago: refused.
+    let mut late = Client::connect(addr, "late").await;
+    let e = late
+        .err(
+            "authenticate",
+            json!({ "token": token_until("user-b", ROOM, now - 3600), "roomId": ROOM }),
         )
         .await;
     assert!(e.contains("Invalid authentication token"), "{e}");
@@ -993,6 +1003,21 @@ async fn stalled_handshake_is_dropped() {
         .await
         .expect("server did not drop the stalled connection");
     assert!(matches!(read, Ok(0) | Err(_)), "expected EOF, got {read:?}");
+}
+
+/// `connectTransport` reaches mediasoup: a transport connects once, so doing it
+/// again is an error.
+#[tokio::test]
+async fn a_transport_connects_only_once() {
+    let addr = start_server().await;
+    let mut client = Client::join(addr, "twice", "user-twice", ROOM).await;
+    let transport = client.transport(true).await;
+    client
+        .err(
+            "connectTransport",
+            json!({ "transportId": transport["id"], "dtlsParameters": client_dtls_parameters() }),
+        )
+        .await;
 }
 
 /// A peer cannot create more than `MAX_TRANSPORTS_PER_PEER` transports; the

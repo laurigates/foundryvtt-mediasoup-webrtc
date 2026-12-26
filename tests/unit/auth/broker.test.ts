@@ -26,7 +26,8 @@ class Relay {
 
   socketFor(userId: string): ModuleSocket {
     return {
-      emit: (_event, data, options) => {
+      emit: (event, data, options) => {
+        expect(event).toBe('module.mediasoup-vtt');
         this.sent.push({ from: userId, data, recipients: options?.recipients });
         for (const [id, handlers] of this.handlers) {
           if (id === userId) continue;
@@ -34,7 +35,8 @@ class Relay {
           for (const handler of handlers) handler(data, userId);
         }
       },
-      on: (_event, handler) => {
+      on: (event, handler) => {
+        expect(event).toBe('module.mediasoup-vtt');
         const list = this.handlers.get(userId) ?? [];
         list.push(handler);
         this.handlers.set(userId, list);
@@ -254,5 +256,109 @@ describe('TokenBroker', () => {
     const player = broker(relay, 'player', { storage });
     await expect(player.refresh()).resolves.toBeUndefined();
     await expect(player.getToken()).resolves.toBeUndefined();
+  });
+
+  it('re-mints its own token once less than the refresh margin is left', async () => {
+    let now = NOW_MS;
+    const gm = broker(new Relay(), 'gm', { now: () => now });
+    const first = await gm.getToken();
+    now = (NOW_S + TOKEN_TTL_S - TOKEN_REFRESH_MARGIN_S - 1) * 1000;
+    await expect(gm.getToken()).resolves.toBe(first);
+    now += 1000;
+    expect((await claimsOf(await gm.getToken())).exp).toBe(now / 1000 + TOKEN_TTL_S);
+  });
+
+  it('offers a cached token without a GM only while a minute or more is left', async () => {
+    const offered = async (exp: number) => {
+      const storage = memoryStorage();
+      const cached = await mintToken(KEY, { sub: 'player', room: WORLD, exp });
+      storage.setItem(`mediasoup-vtt.token.${WORLD}.player`, cached);
+      return (await broker(new Relay(), 'player', { storage }).getToken()) === cached;
+    };
+    await expect(offered(NOW_S + 61)).resolves.toBe(true);
+    await expect(offered(NOW_S + 60)).resolves.toBe(false);
+    await expect(offered(NOW_S - 3600)).resolves.toBe(false);
+  });
+
+  it('asks again when the cached token has exactly the refresh margin left', async () => {
+    const relay = new Relay();
+    const storage = memoryStorage();
+    const cached = await mintToken(KEY, {
+      sub: 'player',
+      room: WORLD,
+      exp: NOW_S + TOKEN_REFRESH_MARGIN_S,
+    });
+    storage.setItem(`mediasoup-vtt.token.${WORLD}.player`, cached);
+    await broker(relay, 'player', { storage }).getToken();
+    expect(relay.sent).toHaveLength(1);
+  });
+
+  it('never offers a cached value that is not a token', async () => {
+    const storage = memoryStorage();
+    storage.setItem(`mediasoup-vtt.token.${WORLD}.player`, 'garbage');
+    const player = broker(new Relay(), 'player', { storage });
+    await expect(player.getToken()).resolves.toBeUndefined();
+    expect(storage.data.get(`mediasoup-vtt.token.${WORLD}.player`)).toBe('garbage');
+  });
+
+  it('works when the browser blocks storage', async () => {
+    const relay = new Relay();
+    broker(relay, 'gm');
+    const blocked = () => {
+      throw new DOMException('blocked', 'SecurityError');
+    };
+    const storage = { getItem: blocked, setItem: blocked, removeItem: blocked };
+    const player = broker(relay, 'player', { storage });
+    expect((await claimsOf(await player.getToken())).sub).toBe('player');
+    expect((await claimsOf(await player.refresh())).sub).toBe('player');
+  });
+
+  describe('with a GM that sends malformed messages', () => {
+    /** What a player's getToken gives when a GM answers its request with `answer`. */
+    const tokenAfter = (answer: (requestId: string) => unknown) => {
+      const relay = new Relay();
+      const gm = relay.socketFor('gm');
+      gm.on('module.mediasoup-vtt', (data: any) => {
+        gm.emit('module.mediasoup-vtt', answer(data.requestId));
+      });
+      return broker(relay, 'player').getToken();
+    };
+
+    it.each<[string, (requestId: string) => unknown]>([
+      ['nothing', () => null],
+      ['another type', (requestId) => ({ type: 'other', requestId, token: 'v1.a.b' })],
+      ['no token', (requestId) => ({ type: 'tokenGrant', requestId })],
+      ['a token that is not text', (requestId) => ({ type: 'tokenGrant', requestId, token: 1 })],
+      ['another request id', () => ({ type: 'tokenGrant', requestId: 'x', token: 'v1.a.b' })],
+      ['no request id', () => ({ type: 'tokenGrant', token: 'v1.a.b' })],
+    ])('ignores %s', async (_name, answer) => {
+      await expect(tokenAfter(answer)).resolves.toBeUndefined();
+    });
+  });
+
+  it.each([[{ type: 'tokenRequest' }], [{ type: 'tokenRequest', requestId: 7 }], [null]])(
+    'a GM does not answer the malformed request %j',
+    async (request) => {
+      const relay = new Relay();
+      broker(relay, 'gm');
+      const player = relay.socketFor('player');
+      player.emit('module.mediasoup-vtt', request);
+      player.emit('module.mediasoup-vtt', { type: 'tokenRequest', requestId: 'good' });
+      await vi.waitFor(() => expect(relay.sent.some((m) => m.from === 'gm')).toBe(true));
+      const answers = relay.sent.filter((m) => m.from === 'gm').map((m) => m.data);
+      expect(answers).toEqual([expect.objectContaining({ requestId: 'good' })]);
+    },
+  );
+
+  it('keeps no timer running once a GM has answered', async () => {
+    vi.useFakeTimers();
+    try {
+      const relay = new Relay();
+      broker(relay, 'gm');
+      await broker(relay, 'player').getToken();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

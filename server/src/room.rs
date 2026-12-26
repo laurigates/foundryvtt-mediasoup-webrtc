@@ -512,15 +512,6 @@ impl Room {
         }
     }
 
-    /// Broadcast a message to all peers
-    pub fn broadcast_to_all(&self, message: OutgoingMessage) {
-        for peer in self.peers.iter() {
-            if let Err(e) = peer.send_message(message.clone()) {
-                warn!("Failed to send message to peer {}: {}", peer.id, e);
-            }
-        }
-    }
-
     /// Send a message to every peer of `user_id` (each tab or session that
     /// user has open). Returns how many peers it was queued for.
     pub fn send_to_user(&self, user_id: &str, message: OutgoingMessage) -> usize {
