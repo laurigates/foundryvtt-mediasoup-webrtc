@@ -452,14 +452,6 @@ impl ActiveStreams {
             .map(TapEvent::Start)
             .collect()
     }
-
-    pub fn len(&self) -> usize {
-        self.streams.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.streams.is_empty()
-    }
 }
 
 /// Server-wide tap: hands out stream ids and owns the queues.
@@ -639,11 +631,6 @@ impl RoomTap {
     /// Number of producers currently tapped.
     pub fn stream_count(&self) -> usize {
         self.streams.len()
-    }
-
-    /// Whether `producer_id` is tapped.
-    pub fn is_tapped(&self, producer_id: &str) -> bool {
-        self.streams.contains_key(producer_id)
     }
 
     /// Start forwarding an audio producer. Emits `streamStart`, then one RTP
@@ -983,6 +970,13 @@ mod tests {
             panic!("expected a binary frame");
         };
         assert_eq!(bytes.as_ref(), &[0, 0, 0, 3, 9, 9]);
+    }
+
+    #[test]
+    fn every_stream_gets_its_own_id() {
+        let (tap, _receivers) = AudioTap::new(1);
+        let ids = [(); 3].map(|()| tap.next_stream_id());
+        assert_eq!(ids, [1, 2, 3]);
     }
 
     #[test]

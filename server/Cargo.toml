@@ -30,8 +30,8 @@ serde_json = "=1.0.157"
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 
 # Logging (`env-filter` enables RUST_LOG)
-tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 
 # Signed per-user tokens (ADR-006): HMAC-SHA256 from ring (already in the tree
 # via tokio-rustls) and unpadded base64url.

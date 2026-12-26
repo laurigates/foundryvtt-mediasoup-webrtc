@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.2](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.4.1...foundryvtt-mediasoup-webrtc-v1.4.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** update tokio-tracing monorepo ([#214](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/214)) ([c6c64b8](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/c6c64b875281797be7ac02927d71c86989432ab3))
+
 ## [1.4.1](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.4.0...foundryvtt-mediasoup-webrtc-v1.4.1) (2026-12-23)
 
 

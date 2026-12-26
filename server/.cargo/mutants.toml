@@ -1,0 +1,4 @@
+# cargo-mutants (`just server-mutation`): https://mutants.rs
+# main() only wires up logging, configuration and the listener; no unit test
+# starts the process, the e2e tiers do.
+exclude_globs = ["src/main.rs"]

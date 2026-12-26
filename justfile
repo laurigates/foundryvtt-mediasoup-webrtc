@@ -44,6 +44,18 @@ coverage:
 clean:
     rm -rf dist coverage test-results
 
+# Arguments go to Stryker, e.g. `just mutation --mutate src/auth/broker.ts`.
+# Mutation tests of the client: change src/ in small ways, list what no test catches.
+[group('check')]
+mutation *args:
+    bun run test:mutation {{args}}
+
+# Needs cargo-mutants (`cargo install cargo-mutants`); e.g. `just server-mutation -f src/token.rs`.
+# Mutation tests of the Rust SFU server.
+[group('server')]
+server-mutation *args:
+    cd server && cargo mutants --in-place {{args}}
+
 # Build the Rust SFU release binary the e2e suite runs (server/target/release/mediasoup-server).
 [group('server')]
 server-build:

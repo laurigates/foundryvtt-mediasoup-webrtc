@@ -28,6 +28,24 @@ describe('tokenExpiry', () => {
     expect(tokenExpiry(CROSS_LANGUAGE_VECTOR)).toBe(1_900_000_000);
   });
 
+  it('reads payloads that use every base64url character and padding length', async () => {
+    // "~~~" and "???" encode to "-" or "_" at some alignment; the ids vary the length.
+    for (const sub of ['~', '~~', '~~~', '~~~~', '?', '??', '???', '????', 'ÿÿ', 'þÿþÿ']) {
+      const token = await mintToken(KEY, { sub, room: sub, exp: 42 });
+      expect(token).toMatch(/^v1\.[\w-]+\.[\w-]{43}$/);
+      expect(tokenExpiry(token), sub).toBe(42);
+    }
+  });
+
+  it('needs exactly the version, a payload with a numeric exp, and a mac', () => {
+    const payload = (claims: unknown) => Buffer.from(JSON.stringify(claims)).toString('base64url');
+    const good = payload({ exp: 7 });
+    expect(tokenExpiry(`v1.${good}.mac`)).toBe(7);
+    const bad = [`v2.${good}.mac`, `v1.${good}`, `v1.${good}.`, `v1..mac`, `v1.${good}.mac.more`];
+    bad.push(`v1.${payload({ exp: '7' })}.mac`, `v1.${payload(null)}.mac`);
+    for (const token of bad) expect(tokenExpiry(token), token).toBeUndefined();
+  });
+
   it('returns undefined for anything else', () => {
     for (const bad of ['', 'change-me', 'v1.!!.x', 'v1.e30.x', 'v2.a.b']) {
       expect(tokenExpiry(bad), bad).toBeUndefined();

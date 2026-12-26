@@ -152,38 +152,41 @@ pub struct ListenIp {
 impl Config {
     /// Load configuration from environment variables and defaults
     pub fn load() -> Result<Self> {
+        Self::from_env(&|name| std::env::var(name).ok())
+    }
+
+    /// [`Self::load`] with the variables read through `env`.
+    pub(crate) fn from_env(env: Env<'_>) -> Result<Self> {
         let config = Config {
-            listen_addr: std::env::var("MEDIASOUP_LISTEN_ADDR")
-                .unwrap_or_else(|_| "0.0.0.0:3000".to_string())
+            listen_addr: env("MEDIASOUP_LISTEN_ADDR")
+                .unwrap_or_else(|| "0.0.0.0:3000".to_string())
                 .parse()?,
 
-            http_addr: std::env::var("MEDIASOUP_HTTP_ADDR")
-                .ok()
+            http_addr: env("MEDIASOUP_HTTP_ADDR")
                 .map(|addr| addr.parse())
                 .transpose()?,
 
             worker: WorkerConfig {
-                num_workers: std::env::var("MEDIASOUP_NUM_WORKERS")
-                    .unwrap_or_else(|_| "1".to_string())
+                num_workers: env("MEDIASOUP_NUM_WORKERS")
+                    .unwrap_or_else(|| "1".to_string())
                     .parse()
                     .unwrap_or(1),
 
-                log_level: std::env::var("MEDIASOUP_LOG_LEVEL")
-                    .unwrap_or_else(|_| "warn".to_string()),
+                log_level: env("MEDIASOUP_LOG_LEVEL").unwrap_or_else(|| "warn".to_string()),
 
-                log_tags: std::env::var("MEDIASOUP_LOG_TAGS")
-                    .unwrap_or_else(|_| "info".to_string())
+                log_tags: env("MEDIASOUP_LOG_TAGS")
+                    .unwrap_or_else(|| "info".to_string())
                     .split(',')
                     .map(|s| s.trim().to_string())
                     .collect(),
 
-                rtc_min_port: std::env::var("MEDIASOUP_RTC_MIN_PORT")
-                    .unwrap_or_else(|_| "10000".to_string())
+                rtc_min_port: env("MEDIASOUP_RTC_MIN_PORT")
+                    .unwrap_or_else(|| "10000".to_string())
                     .parse()
                     .unwrap_or(10000),
 
-                rtc_max_port: std::env::var("MEDIASOUP_RTC_MAX_PORT")
-                    .unwrap_or_else(|_| "10100".to_string())
+                rtc_max_port: env("MEDIASOUP_RTC_MAX_PORT")
+                    .unwrap_or_else(|| "10100".to_string())
                     .parse()
                     .unwrap_or(10100),
             },
@@ -194,31 +197,25 @@ impl Config {
 
             webrtc: WebRtcConfig {
                 listen_ips: vec![ListenIp {
-                    ip: non_empty_env("MEDIASOUP_LISTEN_IP")
+                    ip: non_empty_env(env, "MEDIASOUP_LISTEN_IP")
                         .unwrap_or_else(|| "0.0.0.0".to_string()),
                     // An empty value (e.g. `MEDIASOUP_ANNOUNCED_IP=` in a
                     // compose file) means "unset", not "announce ''".
-                    announced_ip: non_empty_env("MEDIASOUP_ANNOUNCED_IP"),
+                    announced_ip: non_empty_env(env, "MEDIASOUP_ANNOUNCED_IP"),
                 }],
-                enable_udp: env_flag("MEDIASOUP_ENABLE_UDP", true),
-                enable_tcp: env_flag("MEDIASOUP_ENABLE_TCP", true),
-                prefer_udp: env_flag("MEDIASOUP_PREFER_UDP", true),
-                allow_unannounced: env_flag("MEDIASOUP_ALLOW_UNANNOUNCED", false),
+                enable_udp: env_flag(env, "MEDIASOUP_ENABLE_UDP", true),
+                enable_tcp: env_flag(env, "MEDIASOUP_ENABLE_TCP", true),
+                prefer_udp: env_flag(env, "MEDIASOUP_PREFER_UDP", true),
+                allow_unannounced: env_flag(env, "MEDIASOUP_ALLOW_UNANNOUNCED", false),
             },
 
-            auth_token: std::env::var("MEDIASOUP_AUTH_TOKEN")
-                .ok()
-                .filter(|s| !s.is_empty()),
+            auth_token: env("MEDIASOUP_AUTH_TOKEN").filter(|s| !s.is_empty()),
 
-            signing_key: non_empty_env("MEDIASOUP_SIGNING_KEY"),
+            signing_key: non_empty_env(env, "MEDIASOUP_SIGNING_KEY"),
 
             tls: match (
-                std::env::var("MEDIASOUP_TLS_CERT")
-                    .ok()
-                    .filter(|s| !s.is_empty()),
-                std::env::var("MEDIASOUP_TLS_KEY")
-                    .ok()
-                    .filter(|s| !s.is_empty()),
+                env("MEDIASOUP_TLS_CERT").filter(|s| !s.is_empty()),
+                env("MEDIASOUP_TLS_KEY").filter(|s| !s.is_empty()),
             ) {
                 (Some(cert_path), Some(key_path)) => Some(TlsConfig {
                     cert_path,
@@ -228,16 +225,21 @@ impl Config {
             },
 
             limits: LimitsConfig {
-                max_connections: env_usize("MEDIASOUP_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS),
+                max_connections: env_usize(
+                    env,
+                    "MEDIASOUP_MAX_CONNECTIONS",
+                    DEFAULT_MAX_CONNECTIONS,
+                ),
                 max_connections_per_ip: env_usize(
+                    env,
                     "MEDIASOUP_MAX_CONNECTIONS_PER_IP",
                     DEFAULT_MAX_CONNECTIONS_PER_IP,
                 ),
             },
 
-            tap: non_empty_env("MEDIASOUP_TAP_URL").map(|url| TapConfig {
+            tap: non_empty_env(env, "MEDIASOUP_TAP_URL").map(|url| TapConfig {
                 url,
-                token: non_empty_env("MEDIASOUP_TAP_TOKEN"),
+                token: non_empty_env(env, "MEDIASOUP_TAP_TOKEN"),
             }),
         };
 
@@ -372,11 +374,13 @@ impl Config {
     }
 }
 
+/// Looks up an environment variable by name.
+pub(crate) type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// Read an environment variable, treating an empty (or whitespace-only) value
 /// as unset.
-fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
+fn non_empty_env(env: Env<'_>, name: &str) -> Option<String> {
+    env(name)
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
@@ -384,14 +388,14 @@ fn non_empty_env(name: &str) -> Option<String> {
 /// Read a boolean environment flag (`1`/`true`/`yes`/`on` or
 /// `0`/`false`/`no`/`off`, case-insensitive), falling back to `default` when
 /// unset, empty or unrecognised.
-fn env_flag(name: &str, default: bool) -> bool {
-    parse_flag(non_empty_env(name).as_deref(), default)
+fn env_flag(env: Env<'_>, name: &str, default: bool) -> bool {
+    parse_flag(non_empty_env(env, name).as_deref(), default)
 }
 
 /// Read a non-negative integer environment variable, falling back to
 /// `default` when unset, empty or unparsable (the latter with a warning).
-fn env_usize(name: &str, default: usize) -> usize {
-    parse_usize(name, non_empty_env(name).as_deref(), default)
+fn env_usize(env: Env<'_>, name: &str, default: usize) -> usize {
+    parse_usize(name, non_empty_env(env, name).as_deref(), default)
 }
 
 fn parse_usize(name: &str, value: Option<&str>, default: usize) -> usize {
@@ -544,5 +548,120 @@ mod tests {
         assert_eq!(parse_usize("X", None, 7), 7);
         assert_eq!(parse_usize("X", Some("-1"), 7), 7);
         assert_eq!(parse_usize("X", Some("lots"), 7), 7);
+    }
+
+    fn from_vars(vars: &[(&str, &str)]) -> Config {
+        Config::from_env(&|name| {
+            let (_, value) = vars.iter().find(|(n, _)| *n == name)?;
+            Some((*value).to_string())
+        })
+        .expect("a valid configuration")
+    }
+
+    #[test]
+    fn defaults_when_nothing_is_set() {
+        let c = from_vars(&[]);
+        assert_eq!(c.listen_addr, "0.0.0.0:3000".parse().unwrap());
+        assert_eq!(c.http_addr, None);
+        assert_eq!(c.worker.num_workers, 1);
+        assert_eq!(
+            (c.worker.rtc_min_port, c.worker.rtc_max_port),
+            (10000, 10100)
+        );
+        assert_eq!(c.webrtc.listen_ips[0].ip, "0.0.0.0");
+        assert_eq!(c.webrtc.listen_ips[0].announced_ip, None);
+        assert!(c.webrtc.enable_udp && c.webrtc.enable_tcp && c.webrtc.prefer_udp);
+        assert!(!c.webrtc.allow_unannounced);
+        assert_eq!((c.auth_token, c.signing_key), (None, None));
+        assert!(c.tls.is_none() && c.tap.is_none());
+        assert_eq!(c.limits.max_connections, DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(
+            c.limits.max_connections_per_ip,
+            DEFAULT_MAX_CONNECTIONS_PER_IP
+        );
+        let codecs: Vec<&str> = (c.router.media_codecs.iter())
+            .map(|codec| codec.mime_type.as_str())
+            .collect();
+        assert_eq!(
+            codecs,
+            ["audio/opus", "video/VP8", "video/VP9", "video/h264"]
+        );
+    }
+
+    #[test]
+    fn reads_every_variable() {
+        let c = from_vars(&[
+            ("MEDIASOUP_LISTEN_ADDR", "127.0.0.1:4000"),
+            ("MEDIASOUP_HTTP_ADDR", "127.0.0.1:4001"),
+            ("MEDIASOUP_NUM_WORKERS", "3"),
+            ("MEDIASOUP_LOG_LEVEL", "debug"),
+            ("MEDIASOUP_LOG_TAGS", "ice, dtls"),
+            ("MEDIASOUP_RTC_MIN_PORT", "20000"),
+            ("MEDIASOUP_RTC_MAX_PORT", "20100"),
+            ("MEDIASOUP_LISTEN_IP", "10.0.0.5"),
+            ("MEDIASOUP_ANNOUNCED_IP", " 203.0.113.7 "),
+            ("MEDIASOUP_ENABLE_UDP", "0"),
+            ("MEDIASOUP_ENABLE_TCP", "no"),
+            ("MEDIASOUP_PREFER_UDP", "off"),
+            ("MEDIASOUP_ALLOW_UNANNOUNCED", "1"),
+            ("MEDIASOUP_AUTH_TOKEN", "shared"),
+            ("MEDIASOUP_SIGNING_KEY", "key"),
+            ("MEDIASOUP_TLS_CERT", "cert.pem"),
+            ("MEDIASOUP_TLS_KEY", "key.pem"),
+            ("MEDIASOUP_MAX_CONNECTIONS", "11"),
+            ("MEDIASOUP_MAX_CONNECTIONS_PER_IP", "12"),
+            ("MEDIASOUP_TAP_URL", "ws://127.0.0.1:9000/tap"),
+            ("MEDIASOUP_TAP_TOKEN", "tap-token"),
+        ]);
+        assert_eq!(c.listen_addr, "127.0.0.1:4000".parse().unwrap());
+        assert_eq!(c.http_addr, Some("127.0.0.1:4001".parse().unwrap()));
+        assert_eq!(c.worker.num_workers, 3);
+        assert_eq!(c.worker.log_level, "debug");
+        assert_eq!(c.worker.log_tags, ["ice", "dtls"]);
+        assert_eq!(
+            (c.worker.rtc_min_port, c.worker.rtc_max_port),
+            (20000, 20100)
+        );
+        assert_eq!(c.webrtc.listen_ips[0].ip, "10.0.0.5");
+        assert_eq!(
+            c.webrtc.listen_ips[0].announced_ip.as_deref(),
+            Some("203.0.113.7")
+        );
+        assert!(!c.webrtc.enable_udp && !c.webrtc.enable_tcp && !c.webrtc.prefer_udp);
+        assert!(c.webrtc.allow_unannounced);
+        assert_eq!(c.auth_token.as_deref(), Some("shared"));
+        assert_eq!(c.signing_key.as_deref(), Some("key"));
+        let tls = c.tls.expect("TLS");
+        assert_eq!(
+            (tls.cert_path.as_str(), tls.key_path.as_str()),
+            ("cert.pem", "key.pem")
+        );
+        assert_eq!(c.limits.max_connections, 11);
+        assert_eq!(c.limits.max_connections_per_ip, 12);
+        let tap = c.tap.expect("tap");
+        assert_eq!(tap.url, "ws://127.0.0.1:9000/tap");
+        assert_eq!(tap.token.as_deref(), Some("tap-token"));
+    }
+
+    #[test]
+    fn empty_variables_count_as_unset() {
+        let c = from_vars(&[
+            ("MEDIASOUP_ANNOUNCED_IP", " "),
+            ("MEDIASOUP_AUTH_TOKEN", ""),
+            ("MEDIASOUP_SIGNING_KEY", ""),
+            ("MEDIASOUP_TLS_CERT", ""),
+            ("MEDIASOUP_TLS_KEY", ""),
+            ("MEDIASOUP_TAP_URL", ""),
+        ]);
+        assert_eq!(c.webrtc.listen_ips[0].announced_ip, None);
+        assert_eq!((c.auth_token, c.signing_key), (None, None));
+        assert!(c.tls.is_none() && c.tap.is_none());
+    }
+
+    #[test]
+    fn a_port_range_of_one_port_is_valid() {
+        let mut config = config_with("127.0.0.1", None, false);
+        config.worker.rtc_max_port = config.worker.rtc_min_port;
+        assert!(config.validate().is_ok());
     }
 }

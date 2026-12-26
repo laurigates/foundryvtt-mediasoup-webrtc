@@ -1317,10 +1317,11 @@ impl CustomWorkerManager {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_USER_NAME_LEN, constant_time_eq, deliver_inbound, load_tls_acceptor,
-        transcribe_from_auth, user_name_from_auth,
+        CustomWorkerManager, DEFAULT_ROOM_ID, MAX_ROOM_ID_LEN, MAX_SESSION_ID_LEN,
+        MAX_USER_NAME_LEN, MediaSoupServer, constant_time_eq, deliver_inbound, load_tls_acceptor,
+        room_id_from_auth, session_id_from_auth, transcribe_from_auth, user_name_from_auth,
     };
-    use crate::config::TlsConfig;
+    use crate::config::{Config, TlsConfig};
     use crate::error::MediaSoupError;
     use crate::signaling::IncomingMessage;
     use std::path::PathBuf;
@@ -1589,6 +1590,102 @@ mod tests {
     }
 
     /// `userName` is trimmed; blank, oversized or non-string names are absent.
+    /// An emptied room gives its router back; an occupied one stays.
+    #[tokio::test]
+    async fn only_empty_rooms_are_cleaned_up() {
+        use crate::room::{PEER_QUEUE_CAPACITY, Peer};
+        use std::sync::Arc;
+
+        let config = Config::from_env(&|_| None).expect("defaults");
+        let server = MediaSoupServer::new(config).await.expect("server");
+        let room = server.get_or_create_room("world").await.expect("room");
+        let (tx, _rx) = tokio::sync::mpsc::channel(PEER_QUEUE_CAPACITY);
+        let peer = Arc::new(Peer::new("user-a".to_string(), tx));
+        let peer_id = peer.id.clone();
+        room.add_peer(peer);
+
+        server.cleanup_room_if_empty("world");
+        assert!(server.rooms.contains_key("world"));
+
+        room.remove_peer(&peer_id);
+        server.cleanup_room_if_empty("world");
+        assert!(!server.rooms.contains_key("world"));
+    }
+
+    #[test]
+    fn worker_log_settings_are_parsed() {
+        use mediasoup::worker::{WorkerLogLevel as Level, WorkerLogTag as Tag};
+
+        for (name, level) in [
+            ("debug", Level::Debug),
+            ("WARN", Level::Warn),
+            ("error", Level::Error),
+            ("none", Level::None),
+            ("off", Level::None),
+            ("loud", Level::Warn),
+        ] {
+            assert_eq!(CustomWorkerManager::parse_log_level(name), level, "{name}");
+        }
+        for (name, tag) in [
+            ("info", Tag::Info),
+            ("ICE", Tag::Ice),
+            ("dtls", Tag::Dtls),
+            ("rtp", Tag::Rtp),
+            ("srtp", Tag::Srtp),
+            ("rtcp", Tag::Rtcp),
+            ("rtx", Tag::Rtx),
+            ("bwe", Tag::Bwe),
+            ("score", Tag::Score),
+            ("simulcast", Tag::Simulcast),
+            ("svc", Tag::Svc),
+            ("sctp", Tag::Sctp),
+            ("message", Tag::Message),
+            ("nonsense", Tag::Info),
+        ] {
+            assert_eq!(CustomWorkerManager::parse_log_tag(name), tag, "{name}");
+        }
+    }
+
+    #[test]
+    fn room_id_defaults_and_is_bounded() {
+        let room = |payload| room_id_from_auth(&auth_with(payload)).ok();
+        let longest = "x".repeat(MAX_ROOM_ID_LEN);
+        assert_eq!(
+            room(serde_json::json!({})).as_deref(),
+            Some(DEFAULT_ROOM_ID)
+        );
+        assert_eq!(
+            room(serde_json::json!({ "roomId": null })).as_deref(),
+            Some(DEFAULT_ROOM_ID)
+        );
+        assert_eq!(
+            room(serde_json::json!({ "roomId": longest })),
+            Some(longest.clone())
+        );
+        assert_eq!(
+            room(serde_json::json!({ "roomId": format!("{longest}x") })),
+            None
+        );
+        assert_eq!(room(serde_json::json!({ "roomId": "" })), None);
+        assert_eq!(room(serde_json::json!({ "roomId": 7 })), None);
+    }
+
+    #[test]
+    fn session_id_is_bounded() {
+        let session = |payload| session_id_from_auth(&auth_with(payload));
+        let longest = "x".repeat(MAX_SESSION_ID_LEN);
+        assert_eq!(
+            session(serde_json::json!({ "sessionId": longest })),
+            Some(longest.clone())
+        );
+        assert_eq!(
+            session(serde_json::json!({ "sessionId": format!("{longest}x") })),
+            None
+        );
+        assert_eq!(session(serde_json::json!({ "sessionId": "" })), None);
+        assert_eq!(session(serde_json::json!({})), None);
+    }
+
     #[test]
     fn user_name_is_bounded_and_trimmed() {
         let name = |payload| user_name_from_auth(&auth_with(payload));
