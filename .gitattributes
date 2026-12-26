@@ -4,3 +4,7 @@
 *.webp binary
 bun.lock linguist-generated=true
 server/Cargo.lock linguist-generated=true
+
+# Generated: collapsed in diffs, left out of language stats.
+.release-please-manifest.json linguist-generated
+CHANGELOG.md linguist-generated

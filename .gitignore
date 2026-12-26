@@ -10,7 +10,9 @@ mutants.out*/
 *.log
 
 # Editor
-.vscode/
+**/.vscode/*
+!/.vscode/settings.json
+!/.vscode/extensions.json
 .idea/
 *.swp
 
@@ -45,3 +47,8 @@ server/target/
 
 # Vitest cache / attachments
 .vitest/
+
+# Claude Code runtime state (managed by /configure:gitignore)
+.claude/worktrees/
+/worktrees/
+.claude/scheduled_tasks.lock
