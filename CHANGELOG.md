@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.3](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.4.2...foundryvtt-mediasoup-webrtc-v1.4.3) (2026-12-26)
+
+
+### Miscellaneous
+
+* adopt the shared tooling standard ([#226](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/issues/226)) ([195037a](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/commit/195037af4490232cd7380b35efbc89e954d761a1))
+
 ## [1.4.2](https://github.com/laurigates/foundryvtt-mediasoup-webrtc/compare/foundryvtt-mediasoup-webrtc-v1.4.1...foundryvtt-mediasoup-webrtc-v1.4.2) (2026-12-25)
 
 
