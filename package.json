@@ -40,16 +40,16 @@
     "mediasoup-client": "3.27.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.12",
     "@playwright/test": "1.66.0",
     "@stryker-mutator/core": "10.2.0",
     "@stryker-mutator/vitest-runner": "10.2.0",
     "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
-    "fake-mediastreamtrack": "2.2.1",
+    "fake-mediastreamtrack": "2.3.0",
     "happy-dom": "21.0.4",
-    "typescript": "7.0.2",
-    "vite": "8.4.2",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
     "vite-plugin-static-copy": "4.1.1",
     "vitest": "5.1.2"
   },
