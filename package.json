@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@stryker-mutator/core": "10.2.0",
     "@stryker-mutator/vitest-runner": "10.2.0",
     "@types/node": "26.6.12",
