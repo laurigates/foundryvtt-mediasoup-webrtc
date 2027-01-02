@@ -41,7 +41,7 @@ jobs:
         with:
           workspaces: server
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@v2.91.9
+        uses: taiki-e/install-action@v2.91.13
         with:
           tool: cargo-mutants@27.1.0
       - name: Diff against the base branch

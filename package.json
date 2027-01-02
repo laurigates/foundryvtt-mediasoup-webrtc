@@ -37,7 +37,7 @@
   "author": "Lauri Gates",
   "license": "MIT",
   "dependencies": {
-    "mediasoup-client": "3.27.0"
+    "mediasoup-client": "3.29.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
