@@ -15,7 +15,7 @@ event-listener-primitives = "=2.0.3"
 
 # WebSocket server
 tokio-tungstenite = "=0.30.0"
-tokio = { version = "=1.54.1", features = ["full"] }
+tokio = { version = "=1.55.1", features = ["full"] }
 
 # Optional native TLS termination (wss://). Uses the `ring` crypto provider to
 # avoid an aws-lc-rs/cmake build dependency. PEM parsing uses the
@@ -27,7 +27,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 
 # UUID generation
-uuid = { version = "=1.29.3", features = ["v4", "serde"] }
+uuid = { version = "=1.30.0", features = ["v4", "serde"] }
 
 # Logging (`env-filter` enables RUST_LOG)
 tracing = "=0.1.45"
@@ -40,7 +40,7 @@ base64 = "=0.23.1"
 
 # Error handling
 anyhow = "=1.0.105"
-thiserror = "=2.0.21"
+thiserror = "=2.0.27"
 
 # Collections
 dashmap = "=6.2.1"
